@@ -1,0 +1,97 @@
+use rust_decimal::Decimal;
+use sqlx::SqlitePool;
+use uuid::Uuid;
+
+use crate::error::{DomainError, DomainResult};
+use crate::money::{parse_decimal, to_text};
+
+#[derive(Debug, Clone)]
+pub struct PricingParameters {
+    pub id: String,
+    pub tax_percent: Decimal,
+    pub default_loss_percent: Decimal,
+    pub target_margin_percent: Decimal,
+    pub estimated_monthly_sales_qty: Decimal,
+    pub default_payment_method_id: Option<i64>,
+}
+
+pub struct NewPricingParameters {
+    pub tax_percent: Decimal,
+    pub default_loss_percent: Decimal,
+    pub target_margin_percent: Decimal,
+    pub estimated_monthly_sales_qty: Decimal,
+    pub default_payment_method_id: Option<i64>,
+    pub effective_from: String,
+}
+
+/// Deactivates whatever parameter set is currently active and inserts the
+/// new one in the same transaction, so there is never a moment with zero or
+/// two active rows and every past calculation keeps pointing at the
+/// parameters that were actually in force when it ran.
+pub async fn set_active(pool: &SqlitePool, new_params: NewPricingParameters) -> DomainResult<String> {
+    let mut tx = pool.begin().await?;
+
+    sqlx::query("UPDATE pricing_parameters SET active = 0 WHERE active = 1")
+        .execute(&mut *tx)
+        .await?;
+
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"
+        INSERT INTO pricing_parameters (
+            id, tax_percent, default_loss_percent, target_margin_percent,
+            estimated_monthly_sales_qty, default_payment_method_id, effective_from
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(&id)
+    .bind(to_text(new_params.tax_percent))
+    .bind(to_text(new_params.default_loss_percent))
+    .bind(to_text(new_params.target_margin_percent))
+    .bind(to_text(new_params.estimated_monthly_sales_qty))
+    .bind(new_params.default_payment_method_id)
+    .bind(&new_params.effective_from)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(id)
+}
+
+#[derive(sqlx::FromRow)]
+struct PricingParametersRow {
+    id: String,
+    tax_percent: String,
+    default_loss_percent: String,
+    target_margin_percent: String,
+    estimated_monthly_sales_qty: String,
+    default_payment_method_id: Option<i64>,
+}
+
+pub async fn find_active(pool: &SqlitePool) -> DomainResult<PricingParameters> {
+    let row = sqlx::query_as::<_, PricingParametersRow>(
+        r#"
+        SELECT id, tax_percent, default_loss_percent, target_margin_percent,
+               estimated_monthly_sales_qty, default_payment_method_id
+        FROM pricing_parameters WHERE active = 1
+        "#,
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or(DomainError::NoActivePricingParameters)?;
+
+    Ok(PricingParameters {
+        id: row.id,
+        tax_percent: parse_decimal("tax_percent", &row.tax_percent)?,
+        default_loss_percent: parse_decimal("default_loss_percent", &row.default_loss_percent)?,
+        target_margin_percent: parse_decimal(
+            "target_margin_percent",
+            &row.target_margin_percent,
+        )?,
+        estimated_monthly_sales_qty: parse_decimal(
+            "estimated_monthly_sales_qty",
+            &row.estimated_monthly_sales_qty,
+        )?,
+        default_payment_method_id: row.default_payment_method_id,
+    })
+}
