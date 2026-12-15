@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::auth::{Action, Role};
+use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
 use crate::money::{parse_decimal, to_text};
 
@@ -39,14 +39,16 @@ pub struct NewFixedCost {
     pub effective_from: NaiveDate,
 }
 
-/// Fixed costs are a direct input to the recommended-price formula, so
-/// changing them is restricted the same way overriding a price is.
+/// Fixed costs are a direct input to the recommended-price formula —
+/// changing one moves every item's recommended price, which is just as
+/// critical as overriding a single item's price by hand. Restricted the
+/// same way, and audited the same way.
 pub async fn create(
     pool: &SqlitePool,
-    acting_role: Role,
+    actor: &AuthenticatedUser,
     new_cost: NewFixedCost,
 ) -> DomainResult<String> {
-    acting_role.require(Action::ManageCostsAndPricingParameters)?;
+    actor.role().require(Action::ManageCostsAndPricingParameters)?;
 
     if new_cost.monthly_amount < Decimal::ZERO {
         return Err(DomainError::NegativeValue {
@@ -55,8 +57,9 @@ pub async fn create(
         });
     }
 
-    let id = Uuid::new_v4().to_string();
+    let mut tx = pool.begin().await?;
 
+    let id = Uuid::new_v4().to_string();
     sqlx::query(
         r#"
         INSERT INTO fixed_costs (id, name, category, monthly_amount, effective_from)
@@ -68,9 +71,32 @@ pub async fn create(
     .bind(new_cost.category.as_str())
     .bind(to_text(new_cost.monthly_amount))
     .bind(new_cost.effective_from.format(DATE_FORMAT).to_string())
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
+    let audit_id = Uuid::new_v4().to_string();
+    let new_value = serde_json::json!({
+        "name": new_cost.name,
+        "category": new_cost.category.as_str(),
+        "monthly_amount": to_text(new_cost.monthly_amount),
+        "effective_from": new_cost.effective_from.format(DATE_FORMAT).to_string(),
+    })
+    .to_string();
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_log (id, user_id, action, entity_type, entity_id, new_value_json)
+        VALUES (?, ?, 'fixed_cost_created', 'fixed_cost', ?, ?)
+        "#,
+    )
+    .bind(audit_id)
+    .bind(actor.id())
+    .bind(&id)
+    .bind(new_value)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
     Ok(id)
 }
 

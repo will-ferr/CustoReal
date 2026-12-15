@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::auth::{Action, Role};
+use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
 use crate::money::{parse_decimal, to_text};
 
@@ -210,13 +210,12 @@ pub async fn list_low_stock(pool: &SqlitePool) -> DomainResult<Vec<Item>> {
 /// price alongside the reason given.
 pub async fn override_price(
     pool: &SqlitePool,
-    acting_role: Role,
+    actor: &AuthenticatedUser,
     item_id: &str,
     new_price: Decimal,
     reason: &str,
-    created_by: Option<&str>,
 ) -> DomainResult<()> {
-    acting_role.require(Action::OverridePrice)?;
+    actor.role().require(Action::OverridePrice)?;
 
     if new_price < Decimal::ZERO {
         return Err(DomainError::NegativeValue {
@@ -257,7 +256,7 @@ pub async fn override_price(
         "#,
     )
     .bind(audit_id)
-    .bind(created_by)
+    .bind(actor.id())
     .bind(item_id)
     .bind(old_value)
     .bind(new_value)

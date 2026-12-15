@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::auth::{Action, Role};
+use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
 use crate::money::{parse_decimal, to_text};
 
@@ -31,10 +31,10 @@ pub struct NewPricingParameters {
 /// parameters that were actually in force when it ran.
 pub async fn set_active(
     pool: &SqlitePool,
-    acting_role: Role,
+    actor: &AuthenticatedUser,
     new_params: NewPricingParameters,
 ) -> DomainResult<String> {
-    acting_role.require(Action::ManageCostsAndPricingParameters)?;
+    actor.role().require(Action::ManageCostsAndPricingParameters)?;
 
     let mut tx = pool.begin().await?;
 
@@ -58,6 +58,30 @@ pub async fn set_active(
     .bind(to_text(new_params.estimated_monthly_sales_qty))
     .bind(new_params.default_payment_method_id)
     .bind(&new_params.effective_from)
+    .execute(&mut *tx)
+    .await?;
+
+    let audit_id = Uuid::new_v4().to_string();
+    let new_value = serde_json::json!({
+        "tax_percent": to_text(new_params.tax_percent),
+        "default_loss_percent": to_text(new_params.default_loss_percent),
+        "target_margin_percent": to_text(new_params.target_margin_percent),
+        "estimated_monthly_sales_qty": to_text(new_params.estimated_monthly_sales_qty),
+        "default_payment_method_id": new_params.default_payment_method_id,
+        "effective_from": new_params.effective_from,
+    })
+    .to_string();
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_log (id, user_id, action, entity_type, entity_id, new_value_json)
+        VALUES (?, ?, 'pricing_parameters_changed', 'pricing_parameters', ?, ?)
+        "#,
+    )
+    .bind(audit_id)
+    .bind(actor.id())
+    .bind(&id)
+    .bind(new_value)
     .execute(&mut *tx)
     .await?;
 

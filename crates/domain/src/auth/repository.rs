@@ -2,29 +2,59 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use super::password;
-use super::role::Role;
+use super::role::{Action, Role};
 use crate::error::{DomainError, DomainResult};
 
 pub struct NewUser {
     pub username: String,
-    /// Plaintext — hashed inside `create_user` before it ever touches the
-    /// database or an error message.
+    /// Plaintext — hashed inside `create_user`/`bootstrap_owner` before it
+    /// ever touches the database or an error message.
     pub password: String,
     pub role: Role,
 }
 
+/// Proof that a username/password pair was actually verified. Fields are
+/// private on purpose: the only way to get one of these is through
+/// [`authenticate`] (or [`bootstrap_owner`], which only runs once, when
+/// there is no one to authenticate against yet). Every function that
+/// enforces a [`Role`]-gated permission or writes an audit trail takes
+/// `&AuthenticatedUser` instead of a bare `Role` plus an optional id
+/// string — a caller cannot claim a role, or an identity, it didn't
+/// actually authenticate as.
 pub struct AuthenticatedUser {
-    pub id: String,
-    pub username: String,
-    pub role: Role,
+    id: String,
+    username: String,
+    role: Role,
 }
 
-/// Creates a staff account. Returns [`DomainError::UsernameTaken`] rather
-/// than a raw UNIQUE-constraint violation, and [`DomainError::WeakPassword`]
-/// (via `password::hash`) before anything is written if the password is too
-/// short.
-pub async fn create_user(pool: &SqlitePool, new_user: NewUser) -> DomainResult<String> {
-    if new_user.username.trim().is_empty() {
+impl AuthenticatedUser {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+}
+
+/// Usernames are matched case-insensitively and trimmed, so " Dono" and
+/// "dono" are the same account rather than two that collide confusingly or
+/// silently fail to find each other. There is no schema-level CITEXT/
+/// `COLLATE NOCASE` index backing this (Phase 2 scope) — normalizing at
+/// this one boundary is what actually matters: every read and write goes
+/// through it, so the column's own collation never gets a chance to diverge
+/// from it.
+fn normalize_username(username: &str) -> String {
+    username.trim().to_lowercase()
+}
+
+async fn insert_user(pool: &SqlitePool, new_user: NewUser) -> DomainResult<String> {
+    let username = normalize_username(&new_user.username);
+    if username.is_empty() {
         return Err(DomainError::RequiredField { field: "username" });
     }
 
@@ -35,7 +65,7 @@ pub async fn create_user(pool: &SqlitePool, new_user: NewUser) -> DomainResult<S
         "INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(&new_user.username)
+    .bind(&username)
     .bind(&password_hash)
     .bind(new_user.role.as_str())
     .execute(pool)
@@ -44,32 +74,73 @@ pub async fn create_user(pool: &SqlitePool, new_user: NewUser) -> DomainResult<S
     match result {
         Ok(_) => Ok(id),
         Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
-            Err(DomainError::UsernameTaken {
-                username: new_user.username,
-            })
+            Err(DomainError::UsernameTaken { username })
         }
         Err(other) => Err(other.into()),
     }
+}
+
+/// Creates a staff account. Restricted to whoever can [`Action::ManageUsers`]
+/// — only the owner, per the role matrix — so account creation can't be
+/// used to hand out any role (including Dono) without already holding the
+/// right to do so.
+pub async fn create_user(
+    pool: &SqlitePool,
+    actor: &AuthenticatedUser,
+    new_user: NewUser,
+) -> DomainResult<String> {
+    actor.role().require(Action::ManageUsers)?;
+    insert_user(pool, new_user).await
+}
+
+/// Creates the very first account. There is necessarily no one with
+/// [`Action::ManageUsers`] to authorize this the normal way the first time
+/// CustoReal runs, so this path authorizes itself instead — by requiring
+/// the `users` table to still be empty, and the new account to be a Dono
+/// (the only role that could have created itself in the normal flow).
+/// Fails for every call after the first.
+pub async fn bootstrap_owner(pool: &SqlitePool, new_owner: NewUser) -> DomainResult<String> {
+    if new_owner.role != Role::Dono {
+        return Err(DomainError::BootstrapRequiresOwnerRole);
+    }
+
+    let existing_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(pool)
+        .await?;
+    if existing_count > 0 {
+        return Err(DomainError::BootstrapRequiresEmptyUserTable);
+    }
+
+    insert_user(pool, new_owner).await
 }
 
 /// Verifies credentials against an active account. Deliberately returns
 /// the same [`DomainError::InvalidCredentials`] whether the username
 /// doesn't exist, the account is inactive, or the password is wrong — a
 /// local desktop login screen has no business telling an attacker which
-/// part of the pair they got wrong.
+/// part of the pair they got wrong. Also spends roughly the same amount of
+/// time either way: a nonexistent username still runs one Argon2
+/// computation (hashing a fixed dummy password) before returning, so the
+/// *username-doesn't-exist* and *username-exists-wrong-password* cases
+/// aren't distinguishable by response latency — Argon2 is specifically the
+/// expensive part being timed, so skipping it is what would leak the
+/// username's existence.
 pub async fn authenticate(
     pool: &SqlitePool,
     username: &str,
     password: &str,
 ) -> DomainResult<AuthenticatedUser> {
+    let normalized = normalize_username(username);
+
     let row: Option<(String, String, String)> = sqlx::query_as(
         "SELECT id, password_hash, role FROM users WHERE username = ? AND active = 1",
     )
-    .bind(username)
+    .bind(&normalized)
     .fetch_optional(pool)
     .await?;
 
     let Some((id, password_hash, role_raw)) = row else {
+        let _ = password::hash("time-equalizing-dummy-password");
         return Err(DomainError::InvalidCredentials);
     };
 
@@ -79,7 +150,7 @@ pub async fn authenticate(
 
     Ok(AuthenticatedUser {
         id,
-        username: username.to_string(),
+        username: normalized,
         role: Role::parse(&role_raw)?,
     })
 }
@@ -89,12 +160,28 @@ mod tests {
     use super::*;
     use crate::db;
 
+    async fn bootstrap_dono(pool: &SqlitePool) -> AuthenticatedUser {
+        bootstrap_owner(
+            pool,
+            NewUser {
+                username: "dono".to_string(),
+                password: "senha-bem-forte".to_string(),
+                role: Role::Dono,
+            },
+        )
+        .await
+        .unwrap();
+        authenticate(pool, "dono", "senha-bem-forte").await.unwrap()
+    }
+
     #[tokio::test]
-    async fn creates_and_authenticates_a_user() {
+    async fn bootstrap_then_owner_creates_further_users() {
         let pool = db::connect_in_memory().await.unwrap();
+        let owner = bootstrap_dono(&pool).await;
 
         create_user(
             &pool,
+            &owner,
             NewUser {
                 username: "gerente1".to_string(),
                 password: "senha-bem-forte".to_string(),
@@ -105,16 +192,88 @@ mod tests {
         .unwrap();
 
         let authenticated = authenticate(&pool, "gerente1", "senha-bem-forte").await.unwrap();
-        assert_eq!(authenticated.username, "gerente1");
-        assert_eq!(authenticated.role, Role::Gerente);
+        assert_eq!(authenticated.username(), "gerente1");
+        assert_eq!(authenticated.role(), Role::Gerente);
+    }
+
+    #[tokio::test]
+    async fn bootstrap_fails_once_an_account_already_exists() {
+        let pool = db::connect_in_memory().await.unwrap();
+        bootstrap_dono(&pool).await;
+
+        let second_attempt = bootstrap_owner(
+            &pool,
+            NewUser {
+                username: "outro-dono".to_string(),
+                password: "senha-bem-forte".to_string(),
+                role: Role::Dono,
+            },
+        )
+        .await;
+
+        assert!(matches!(
+            second_attempt,
+            Err(DomainError::BootstrapRequiresEmptyUserTable)
+        ));
+    }
+
+    #[tokio::test]
+    async fn bootstrap_rejects_a_non_owner_role() {
+        let pool = db::connect_in_memory().await.unwrap();
+
+        let result = bootstrap_owner(
+            &pool,
+            NewUser {
+                username: "caixa1".to_string(),
+                password: "senha-bem-forte".to_string(),
+                role: Role::Caixa,
+            },
+        )
+        .await;
+
+        assert!(matches!(result, Err(DomainError::BootstrapRequiresOwnerRole)));
+    }
+
+    #[tokio::test]
+    async fn a_manager_cannot_create_accounts() {
+        let pool = db::connect_in_memory().await.unwrap();
+        let owner = bootstrap_dono(&pool).await;
+
+        create_user(
+            &pool,
+            &owner,
+            NewUser {
+                username: "gerente1".to_string(),
+                password: "senha-bem-forte".to_string(),
+                role: Role::Gerente,
+            },
+        )
+        .await
+        .unwrap();
+        let manager = authenticate(&pool, "gerente1", "senha-bem-forte").await.unwrap();
+
+        let denied = create_user(
+            &pool,
+            &manager,
+            NewUser {
+                username: "caixa1".to_string(),
+                password: "senha-bem-forte".to_string(),
+                role: Role::Caixa,
+            },
+        )
+        .await;
+
+        assert!(matches!(denied, Err(DomainError::PermissionDenied { .. })));
     }
 
     #[tokio::test]
     async fn rejects_wrong_password_and_unknown_username_identically() {
         let pool = db::connect_in_memory().await.unwrap();
+        let owner = bootstrap_dono(&pool).await;
 
         create_user(
             &pool,
+            &owner,
             NewUser {
                 username: "caixa1".to_string(),
                 password: "senha-bem-forte".to_string(),
@@ -132,24 +291,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_duplicate_usernames_with_a_clean_error() {
+    async fn rejects_duplicate_usernames_with_a_clean_error_case_insensitively() {
         let pool = db::connect_in_memory().await.unwrap();
-
-        create_user(
-            &pool,
-            NewUser {
-                username: "dono".to_string(),
-                password: "senha-bem-forte".to_string(),
-                role: Role::Dono,
-            },
-        )
-        .await
-        .unwrap();
+        let owner = bootstrap_dono(&pool).await;
 
         let result = create_user(
             &pool,
+            &owner,
             NewUser {
-                username: "dono".to_string(),
+                username: "  DONO  ".to_string(),
                 password: "outra-senha-forte".to_string(),
                 role: Role::Gerente,
             },
@@ -162,9 +312,11 @@ mod tests {
     #[tokio::test]
     async fn an_inactive_account_cannot_authenticate() {
         let pool = db::connect_in_memory().await.unwrap();
+        let owner = bootstrap_dono(&pool).await;
 
         let id = create_user(
             &pool,
+            &owner,
             NewUser {
                 username: "ex-funcionario".to_string(),
                 password: "senha-bem-forte".to_string(),

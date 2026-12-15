@@ -19,7 +19,7 @@ use rust_decimal::Decimal;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use uuid::Uuid;
 
-use crate::auth::{Action, Role};
+use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
 use crate::money::{parse_decimal, to_text};
 
@@ -47,12 +47,6 @@ pub struct AdjustmentRequest {
     pub item_id: String,
     pub new_quantity: Decimal,
     pub reason: String,
-    pub created_by: Option<String>,
-    /// Manually overriding a stock count (rather than moving it through a
-    /// purchase or a sale) is exactly the kind of correction the business
-    /// wants restricted to Dono/Gerente — enforced before anything else in
-    /// [`adjust_inventory`].
-    pub acting_role: Role,
 }
 
 async fn begin(pool: &SqlitePool) -> DomainResult<Transaction<'static, Sqlite>> {
@@ -414,21 +408,26 @@ async fn insert_movement(
 /// ledger movement and always writing an audit_log row — manual stock
 /// changes are exactly the kind of "critical alteration" that must stay
 /// traceable to a user and a reason.
-pub async fn adjust_inventory(pool: &SqlitePool, req: AdjustmentRequest) -> DomainResult<()> {
-    req.acting_role.require(Action::AdjustStockManually)?;
+pub async fn adjust_inventory(
+    pool: &SqlitePool,
+    actor: &AuthenticatedUser,
+    req: AdjustmentRequest,
+) -> DomainResult<()> {
+    actor.role().require(Action::AdjustStockManually)?;
 
     if req.reason.trim().is_empty() {
         return Err(DomainError::RequiredField { field: "reason" });
     }
 
     let mut tx = begin(pool).await?;
-    adjust_inventory_tx(&mut tx, &req).await?;
+    adjust_inventory_tx(&mut tx, actor, &req).await?;
     tx.commit().await?;
     Ok(())
 }
 
 async fn adjust_inventory_tx(
     tx: &mut Transaction<'static, Sqlite>,
+    actor: &AuthenticatedUser,
     req: &AdjustmentRequest,
 ) -> DomainResult<()> {
     let row: Option<(String, bool, String)> = sqlx::query_as(
@@ -482,7 +481,7 @@ async fn adjust_inventory_tx(
         Some("manual"),
         None,
         Some(req.reason.as_str()),
-        req.created_by.as_deref(),
+        Some(actor.id()),
     )
     .await?;
 
@@ -501,7 +500,7 @@ async fn adjust_inventory_tx(
         "#,
     )
     .bind(audit_id)
-    .bind(&req.created_by)
+    .bind(actor.id())
     .bind(&req.item_id)
     .bind(old_value)
     .bind(new_value)

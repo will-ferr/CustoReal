@@ -4,7 +4,7 @@
 //! recipes and parameters, and persisting a price_calculations row.
 
 use chrono::NaiveDate;
-use custoreal_domain::auth::Role;
+use custoreal_domain::auth::{self, AuthenticatedUser, Role};
 use custoreal_domain::models::{fixed_cost, item, pricing_params, recipe, unit};
 use custoreal_domain::money::to_text;
 use custoreal_domain::{db, pricing, stock, DomainError};
@@ -15,10 +15,24 @@ fn reference_date() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 1, 15).unwrap()
 }
 
-async fn seed_fixed_cost_and_params(pool: &sqlx::SqlitePool) {
+async fn bootstrap_owner(pool: &sqlx::SqlitePool) -> AuthenticatedUser {
+    auth::bootstrap_owner(
+        pool,
+        auth::NewUser {
+            username: "dono".to_string(),
+            password: "senha-bem-forte".to_string(),
+            role: Role::Dono,
+        },
+    )
+    .await
+    .unwrap();
+    auth::authenticate(pool, "dono", "senha-bem-forte").await.unwrap()
+}
+
+async fn seed_fixed_cost_and_params(pool: &sqlx::SqlitePool, owner: &AuthenticatedUser) {
     fixed_cost::create(
         pool,
-        Role::Dono,
+        owner,
         fixed_cost::NewFixedCost {
             name: "Aluguel".to_string(),
             category: fixed_cost::FixedCostCategory::Aluguel,
@@ -31,7 +45,7 @@ async fn seed_fixed_cost_and_params(pool: &sqlx::SqlitePool) {
 
     pricing_params::set_active(
         pool,
-        Role::Dono,
+        owner,
         pricing_params::NewPricingParameters {
             tax_percent: dec!(6),
             default_loss_percent: dec!(5),
@@ -124,7 +138,8 @@ async fn happy_path_computes_recipe_cost_and_simulates_margin_against_a_practice
     .await
     .unwrap();
 
-    seed_fixed_cost_and_params(&pool).await;
+    let owner = bootstrap_owner(&pool).await;
+    seed_fixed_cost_and_params(&pool, &owner).await;
 
     let result = pricing::calculate_and_record(&pool, &burger.id, reference_date())
         .await
@@ -189,7 +204,8 @@ async fn item_without_a_practiced_price_yet_gets_no_margin_but_still_a_recommend
     .await
     .unwrap();
 
-    seed_fixed_cost_and_params(&pool).await;
+    let owner = bootstrap_owner(&pool).await;
+    seed_fixed_cost_and_params(&pool, &owner).await;
 
     let result = pricing::calculate_and_record(&pool, &soda.id, reference_date())
         .await
@@ -229,7 +245,8 @@ async fn manufactured_item_without_a_recipe_fails_clearly() {
     .await
     .unwrap();
 
-    seed_fixed_cost_and_params(&pool).await;
+    let owner = bootstrap_owner(&pool).await;
+    seed_fixed_cost_and_params(&pool, &owner).await;
 
     let result = pricing::calculate_and_record(&pool, &dish_without_recipe.id, reference_date()).await;
     assert!(matches!(result, Err(DomainError::RecipeNotFound { .. })));

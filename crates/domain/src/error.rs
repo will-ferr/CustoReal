@@ -108,6 +108,15 @@ pub enum DomainError {
         #[source]
         source: std::io::Error,
     },
+
+    #[error("{field} inválido: {reason}")]
+    InvalidArgument { field: &'static str, reason: &'static str },
+
+    #[error("inicialização (bootstrap) só é permitida quando não há nenhum usuário cadastrado")]
+    BootstrapRequiresEmptyUserTable,
+
+    #[error("a conta inicial (bootstrap) deve ter o perfil 'dono'")]
+    BootstrapRequiresOwnerRole,
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;
