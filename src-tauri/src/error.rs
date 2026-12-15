@@ -66,6 +66,7 @@ impl From<DomainError> for AppError {
             | DomainError::RecipeAlreadyExists { .. }
             | DomainError::WrongItemType { .. }
             | DomainError::UsernameTaken { .. }
+            | DomainError::DuplicateValue { .. }
             | DomainError::WeakPassword { .. }
             | DomainError::InvalidArgument { .. }
             | DomainError::BootstrapRequiresEmptyUserTable

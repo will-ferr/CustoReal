@@ -17,7 +17,7 @@ pub enum ItemType {
 }
 
 impl ItemType {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             ItemType::Insumo => "insumo",
             ItemType::Revenda => "revenda",
@@ -25,7 +25,7 @@ impl ItemType {
         }
     }
 
-    fn parse(raw: &str) -> DomainResult<Self> {
+    pub fn parse(raw: &str) -> DomainResult<Self> {
         match raw {
             "insumo" => Ok(ItemType::Insumo),
             "revenda" => Ok(ItemType::Revenda),
@@ -110,7 +110,52 @@ pub struct NewItem {
     pub min_stock_qty: Decimal,
 }
 
+/// Maps a UNIQUE-constraint violation on `items.sku`/`items.barcode` to a
+/// clean [`DomainError::DuplicateValue`] instead of a raw
+/// [`DomainError::Database`] — the column name is recovered from the
+/// driver's own error message (SQLite's wording always includes
+/// `items.sku`/`items.barcode`), which is simpler than tracking which bind
+/// parameter it was ourselves.
+fn classify_unique_violation(
+    error: sqlx::Error,
+    sku: Option<&str>,
+    barcode: Option<&str>,
+) -> DomainError {
+    if let sqlx::Error::Database(db_err) = &error {
+        if db_err.is_unique_violation() {
+            let message = db_err.message();
+            if message.contains("items.sku") {
+                if let Some(value) = sku {
+                    return DomainError::DuplicateValue {
+                        field: "sku",
+                        value: value.to_string(),
+                    };
+                }
+            }
+            if message.contains("items.barcode") {
+                if let Some(value) = barcode {
+                    return DomainError::DuplicateValue {
+                        field: "código de barras",
+                        value: value.to_string(),
+                    };
+                }
+            }
+        }
+    }
+    error.into()
+}
+
 pub async fn create(pool: &SqlitePool, new_item: NewItem) -> DomainResult<Item> {
+    if new_item.name.trim().is_empty() {
+        return Err(DomainError::RequiredField { field: "name" });
+    }
+    if new_item.min_stock_qty < Decimal::ZERO {
+        return Err(DomainError::NegativeValue {
+            field: "min_stock_qty",
+            value: new_item.min_stock_qty,
+        });
+    }
+
     let id = Uuid::new_v4().to_string();
 
     sqlx::query(
@@ -131,7 +176,8 @@ pub async fn create(pool: &SqlitePool, new_item: NewItem) -> DomainResult<Item> 
     .bind(new_item.allow_negative_stock)
     .bind(to_text(new_item.min_stock_qty))
     .execute(pool)
-    .await?;
+    .await
+    .map_err(|e| classify_unique_violation(e, new_item.sku.as_deref(), new_item.barcode.as_deref()))?;
 
     find_by_id(pool, &id)
         .await?
@@ -264,5 +310,117 @@ pub async fn override_price(
     .await?;
 
     tx.commit().await?;
+    Ok(())
+}
+
+/// Every item (active or not — a cadastro screen needs to show and
+/// reactivate deactivated ones, not just hide them), optionally narrowed to
+/// one [`ItemType`]. The catalog of a small business is small enough that
+/// a plain unfiltered-by-default list with no pagination is fine.
+pub async fn list_all(pool: &SqlitePool, item_type: Option<ItemType>) -> DomainResult<Vec<Item>> {
+    let rows = match item_type {
+        Some(item_type) => {
+            sqlx::query_as::<_, ItemRow>(
+                r#"
+                SELECT id, sku, barcode, name, item_type, unit_id, track_stock,
+                       allow_negative_stock, min_stock_qty, current_stock_qty,
+                       average_cost, last_purchase_cost, sale_price, active
+                FROM items WHERE item_type = ?
+                ORDER BY name
+                "#,
+            )
+            .bind(item_type.as_str())
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<_, ItemRow>(
+                r#"
+                SELECT id, sku, barcode, name, item_type, unit_id, track_stock,
+                       allow_negative_stock, min_stock_qty, current_stock_qty,
+                       average_cost, last_purchase_cost, sale_price, active
+                FROM items
+                ORDER BY name
+                "#,
+            )
+            .fetch_all(pool)
+            .await?
+        }
+    };
+
+    rows.into_iter().map(Item::try_from).collect()
+}
+
+/// The catalog fields a cadastro screen may freely edit. Deliberately
+/// excludes `item_type` and `unit_id`: changing either on an item that
+/// already has stock movements, a recipe, or recipe-component references
+/// would silently invalidate cost history and quantity math recorded
+/// against the unit it used to be in. Swapping those requires deactivating
+/// this item and creating a new one instead.
+pub struct ItemUpdate {
+    pub name: String,
+    pub sku: Option<String>,
+    pub barcode: Option<String>,
+    pub min_stock_qty: Decimal,
+    pub track_stock: bool,
+    pub allow_negative_stock: bool,
+}
+
+pub async fn update_basic_info(pool: &SqlitePool, item_id: &str, update: ItemUpdate) -> DomainResult<()> {
+    if update.name.trim().is_empty() {
+        return Err(DomainError::RequiredField { field: "name" });
+    }
+    if update.min_stock_qty < Decimal::ZERO {
+        return Err(DomainError::NegativeValue {
+            field: "min_stock_qty",
+            value: update.min_stock_qty,
+        });
+    }
+
+    let result = sqlx::query(
+        r#"
+        UPDATE items
+        SET name = ?, sku = ?, barcode = ?, min_stock_qty = ?,
+            track_stock = ?, allow_negative_stock = ?
+        WHERE id = ?
+        "#,
+    )
+    .bind(&update.name)
+    .bind(&update.sku)
+    .bind(&update.barcode)
+    .bind(to_text(update.min_stock_qty))
+    .bind(update.track_stock)
+    .bind(update.allow_negative_stock)
+    .bind(item_id)
+    .execute(pool)
+    .await
+    .map_err(|e| classify_unique_violation(e, update.sku.as_deref(), update.barcode.as_deref()))?;
+
+    if result.rows_affected() == 0 {
+        return Err(DomainError::ItemNotFound {
+            item_id: item_id.to_string(),
+        });
+    }
+
+    Ok(())
+}
+
+/// Deactivating (rather than deleting) is the only way to retire an item —
+/// it may already be referenced by stock movements, a recipe, or past
+/// sales, all of which would break or lose history if the row were
+/// actually removed. Reactivating is the same call with `active: true`.
+pub async fn set_active(pool: &SqlitePool, item_id: &str, active: bool) -> DomainResult<()> {
+    let result = sqlx::query("UPDATE items SET active = ? WHERE id = ?")
+        .bind(active)
+        .bind(item_id)
+        .execute(pool)
+        .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(DomainError::ItemNotFound {
+            item_id: item_id.to_string(),
+        });
+    }
+
     Ok(())
 }

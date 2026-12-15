@@ -90,6 +90,9 @@ pub enum DomainError {
     #[error("usuário '{username}' já existe")]
     UsernameTaken { username: String },
 
+    #[error("já existe um item com {field} '{value}'")]
+    DuplicateValue { field: &'static str, value: String },
+
     #[error("senha fraca: {reason}")]
     WeakPassword { reason: &'static str },
 
