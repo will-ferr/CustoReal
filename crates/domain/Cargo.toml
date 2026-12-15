@@ -1,0 +1,24 @@
+[package]
+name = "custoreal-domain"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "custoreal_domain"
+path = "src/lib.rs"
+
+[dependencies]
+sqlx = { workspace = true }
+tokio = { workspace = true }
+rust_decimal = { workspace = true }
+rust_decimal_macros = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }
+tempfile = "3"
+futures = "0.3"
