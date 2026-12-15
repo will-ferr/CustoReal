@@ -99,7 +99,14 @@ struct PricingParametersRow {
     default_payment_method_id: Option<i64>,
 }
 
-pub async fn find_active(pool: &SqlitePool) -> DomainResult<PricingParameters> {
+/// The parameters the pricing engine currently runs on (tax, default
+/// payment method, shrinkage, target margin, estimated volume) are exactly
+/// what a recommended price is derived from — restricted to whoever can
+/// [`Action::ViewFinancialReports`], the same as the fixed costs and the
+/// calculation itself.
+pub async fn find_active(pool: &SqlitePool, actor: &AuthenticatedUser) -> DomainResult<PricingParameters> {
+    actor.role().require(Action::ViewFinancialReports)?;
+
     let row = sqlx::query_as::<_, PricingParametersRow>(
         r#"
         SELECT id, tax_percent, default_loss_percent, target_margin_percent,

@@ -87,6 +87,7 @@ impl From<DomainError> for AppError {
             | DomainError::Migration(_)
             | DomainError::Io { .. }
             | DomainError::InvalidDecimal { .. }
+            | DomainError::InvalidStoredDate { .. }
             | DomainError::InvalidEnum { .. }
             | DomainError::PasswordHash(_) => {
                 // Captured by tauri-plugin-log (file + stdout) instead of a

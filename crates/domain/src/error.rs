@@ -29,6 +29,9 @@ pub enum DomainError {
     #[error("valor decimal inválido '{raw}' no campo {field}")]
     InvalidDecimal { field: &'static str, raw: String },
 
+    #[error("data inválida '{raw}' no campo {field}")]
+    InvalidStoredDate { field: &'static str, raw: String },
+
     #[error("{field} inválido: '{raw}'")]
     InvalidUserDecimal { field: String, raw: String },
 

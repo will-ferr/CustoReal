@@ -1,6 +1,10 @@
 use custoreal_domain::auth::{Action, AuthenticatedUser};
+use custoreal_domain::models::fixed_cost::FixedCost;
 use custoreal_domain::models::item::Item;
+use custoreal_domain::models::payment_method::PaymentMethod;
+use custoreal_domain::models::pricing_params::PricingParameters;
 use custoreal_domain::models::unit::UnitOfMeasure;
+use custoreal_domain::pricing::RecommendedPriceResult;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
@@ -115,6 +119,117 @@ impl ItemDto {
             last_purchase_cost: can_view_costs.then(|| money(item.last_purchase_cost)),
             sale_price: money(item.sale_price),
             active: item.active,
+        }
+    }
+}
+
+/// The card/cash/pix option a sale can be settled with. `fee_percent` is
+/// shown to every logged-in session regardless of
+/// [`Action::ViewFinancialReports`] — unlike an item's cost, a payment
+/// processor's fee rate isn't internal business data; it's printed on the
+/// card machine docked at the till.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentMethodDto {
+    pub id: i64,
+    pub name: String,
+    pub fee_percent: String,
+    pub active: bool,
+}
+
+impl From<&PaymentMethod> for PaymentMethodDto {
+    fn from(payment_method: &PaymentMethod) -> Self {
+        PaymentMethodDto {
+            id: payment_method.id,
+            name: payment_method.name.clone(),
+            fee_percent: money(payment_method.fee_percent),
+            active: payment_method.active,
+        }
+    }
+}
+
+/// A recurring monthly bill (rent, payroll, utilities, ...). Every command
+/// returning this requires [`Action::ViewFinancialReports`] — see
+/// `fixed_cost::list_all`'s own check, which this DTO exists downstream of.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixedCostDto {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub monthly_amount: String,
+    pub active: bool,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+}
+
+impl From<&FixedCost> for FixedCostDto {
+    fn from(cost: &FixedCost) -> Self {
+        FixedCostDto {
+            id: cost.id.clone(),
+            name: cost.name.clone(),
+            category: cost.category.as_str().to_string(),
+            monthly_amount: money(cost.monthly_amount),
+            active: cost.active,
+            effective_from: cost.effective_from.format("%Y-%m-%d").to_string(),
+            effective_to: cost.effective_to.map(|date| date.format("%Y-%m-%d").to_string()),
+        }
+    }
+}
+
+/// The sale-side inputs the pricing engine is built on (tax, default
+/// payment method, shrinkage, target margin, estimated monthly volume).
+/// Same restriction as `FixedCostDto` — these numbers are exactly what the
+/// recommended-price calculation is derived from.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PricingParametersDto {
+    pub id: String,
+    pub tax_percent: String,
+    pub default_loss_percent: String,
+    pub target_margin_percent: String,
+    pub estimated_monthly_sales_qty: String,
+    pub default_payment_method_id: Option<i64>,
+}
+
+impl From<&PricingParameters> for PricingParametersDto {
+    fn from(params: &PricingParameters) -> Self {
+        PricingParametersDto {
+            id: params.id.clone(),
+            tax_percent: money(params.tax_percent),
+            default_loss_percent: money(params.default_loss_percent),
+            target_margin_percent: money(params.target_margin_percent),
+            estimated_monthly_sales_qty: money(params.estimated_monthly_sales_qty),
+            default_payment_method_id: params.default_payment_method_id,
+        }
+    }
+}
+
+/// The recommended-price breakdown for one item — see
+/// `pricing::calculate_and_record`'s own `Action::ViewFinancialReports`
+/// check, which every path producing this DTO goes through first.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceCalculationDto {
+    pub direct_unit_cost: String,
+    pub loss_cost: String,
+    pub fixed_cost_allocated: String,
+    pub recommended_price: String,
+    pub practiced_price: String,
+    pub real_margin_percent: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+impl From<RecommendedPriceResult> for PriceCalculationDto {
+    fn from(result: RecommendedPriceResult) -> Self {
+        PriceCalculationDto {
+            direct_unit_cost: money(result.direct_unit_cost),
+            loss_cost: money(result.loss_cost),
+            fixed_cost_allocated: money(result.fixed_cost_allocated),
+            recommended_price: money(result.recommended_price),
+            practiced_price: money(result.practiced_price),
+            real_margin_percent: result.real_margin_percent.map(money),
+            warnings: result.warnings,
         }
     }
 }

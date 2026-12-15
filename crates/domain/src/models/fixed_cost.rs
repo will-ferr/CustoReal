@@ -152,14 +152,14 @@ impl TryFrom<FixedCostRow> for FixedCost {
             monthly_amount: parse_decimal("fixed_cost.monthly_amount", &row.monthly_amount)?,
             active: row.active,
             effective_from: NaiveDate::parse_from_str(&row.effective_from, DATE_FORMAT)
-                .map_err(|_| DomainError::InvalidDecimal {
+                .map_err(|_| DomainError::InvalidStoredDate {
                     field: "effective_from",
                     raw: row.effective_from,
                 })?,
             effective_to: row
                 .effective_to
                 .map(|raw| {
-                    NaiveDate::parse_from_str(&raw, DATE_FORMAT).map_err(|_| DomainError::InvalidDecimal {
+                    NaiveDate::parse_from_str(&raw, DATE_FORMAT).map_err(|_| DomainError::InvalidStoredDate {
                         field: "effective_to",
                         raw,
                     })
@@ -172,8 +172,12 @@ impl TryFrom<FixedCostRow> for FixedCost {
 /// Every fixed cost (active or not — editing one is really "deactivate
 /// this, create a replacement," so old ones need to stay visible), ordered
 /// by name. The handful of recurring bills a small business tracks here
-/// will never need pagination.
-pub async fn list_all(pool: &SqlitePool) -> DomainResult<Vec<FixedCost>> {
+/// will never need pagination. A monthly rent/payroll figure is financial
+/// data the same way an item's average cost is — restricted the same way,
+/// to whoever can [`Action::ViewFinancialReports`].
+pub async fn list_all(pool: &SqlitePool, actor: &AuthenticatedUser) -> DomainResult<Vec<FixedCost>> {
+    actor.role().require(Action::ViewFinancialReports)?;
+
     let rows = sqlx::query_as::<_, FixedCostRow>(
         r#"
         SELECT id, name, category, monthly_amount, active, effective_from, effective_to

@@ -70,7 +70,7 @@ async fn list_all_returns_every_cost_regardless_of_active_status() {
 
     fixed_cost::set_active(&pool, &owner, &rent_id, false).await.unwrap();
 
-    let all = fixed_cost::list_all(&pool).await.unwrap();
+    let all = fixed_cost::list_all(&pool, &owner).await.unwrap();
     assert_eq!(all.len(), 2, "deactivated costs stay listed, not hidden");
     let rent = all.iter().find(|c| c.id == rent_id).unwrap();
     assert!(!rent.active);
@@ -109,6 +109,16 @@ async fn set_active_is_restricted_and_audited() {
     .await
     .unwrap();
     assert_eq!(audit.0, 1);
+}
+
+#[tokio::test]
+async fn list_all_is_restricted_to_view_financial_reports() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let cashier = make_cashier(&pool, &owner).await;
+
+    let denied = fixed_cost::list_all(&pool, &cashier).await;
+    assert!(matches!(denied, Err(DomainError::PermissionDenied { .. })));
 }
 
 #[tokio::test]

@@ -5,6 +5,7 @@ use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
 use crate::models::item::{self, ItemType};
 use crate::models::{fixed_cost, payment_method, pricing_params, recipe};
@@ -117,7 +118,8 @@ async fn cost_target_item(pool: &SqlitePool, target: &item::Item) -> DomainResul
 /// Computes the recommended price for `item_id` from whatever fixed costs
 /// and pricing parameters are currently active, persists the calculation to
 /// `price_calculations` for audit/history, and returns the breakdown along
-/// with how the currently practiced price compares.
+/// with how the currently practiced price compares. Restricted to whoever
+/// can [`Action::ViewFinancialReports`] — see that check below for why.
 ///
 /// Note on consistency: the reads below (parameters, fixed costs, item,
 /// recipe, component costs) are not wrapped in a single transaction, so a
@@ -129,16 +131,23 @@ async fn cost_target_item(pool: &SqlitePool, target: &item::Item) -> DomainResul
 /// shared transaction through every model-layer read function.
 pub async fn calculate_and_record(
     pool: &SqlitePool,
+    actor: &AuthenticatedUser,
     item_id: &str,
     reference_date: NaiveDate,
 ) -> DomainResult<RecommendedPriceResult> {
+    // The result exposes direct cost, fixed-cost allocation, and realized
+    // margin — exactly the cost/margin data Caixa/Estoque are kept out of
+    // everywhere else. Gating here (rather than only at the Tauri command)
+    // means no future caller can reach this without the check either.
+    actor.role().require(Action::ViewFinancialReports)?;
+
     let target_item = item::find_by_id(pool, item_id)
         .await?
         .ok_or_else(|| DomainError::ItemNotFound {
             item_id: item_id.to_string(),
         })?;
 
-    let params = pricing_params::find_active(pool).await?;
+    let params = pricing_params::find_active(pool, actor).await?;
     let total_fixed_costs = fixed_cost::sum_active_monthly_total(pool, reference_date).await?;
     let fixed_cost_allocated =
         engine::fixed_cost_per_unit(total_fixed_costs, params.estimated_monthly_sales_qty)?;

@@ -143,7 +143,7 @@ async fn happy_path_computes_recipe_cost_and_simulates_margin_against_a_practice
 
     seed_fixed_cost_and_params(&pool, &owner).await;
 
-    let result = pricing::calculate_and_record(&pool, &burger.id, reference_date())
+    let result = pricing::calculate_and_record(&pool, &owner, &burger.id, reference_date())
         .await
         .unwrap();
 
@@ -210,7 +210,7 @@ async fn item_without_a_practiced_price_yet_gets_no_margin_but_still_a_recommend
 
     seed_fixed_cost_and_params(&pool, &owner).await;
 
-    let result = pricing::calculate_and_record(&pool, &soda.id, reference_date())
+    let result = pricing::calculate_and_record(&pool, &owner, &soda.id, reference_date())
         .await
         .unwrap();
 
@@ -252,6 +252,53 @@ async fn manufactured_item_without_a_recipe_fails_clearly() {
 
     seed_fixed_cost_and_params(&pool, &owner).await;
 
-    let result = pricing::calculate_and_record(&pool, &dish_without_recipe.id, reference_date()).await;
+    let result = pricing::calculate_and_record(&pool, &owner, &dish_without_recipe.id, reference_date()).await;
     assert!(matches!(result, Err(DomainError::RecipeNotFound { .. })));
+}
+
+#[tokio::test]
+async fn calculate_and_record_is_restricted_to_view_financial_reports() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap_owner(&pool).await;
+    auth::create_user(
+        &pool,
+        &owner,
+        auth::NewUser {
+            username: "caixa1".to_string(),
+            password: "senha-bem-forte".to_string(),
+            role: Role::Caixa,
+        },
+    )
+    .await
+    .unwrap();
+    let cashier = auth::authenticate(&pool, "caixa1", "senha-bem-forte").await.unwrap();
+
+    let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
+    let soda = item::create(
+        &pool,
+        &owner,
+        item::NewItem {
+            sku: None,
+            barcode: None,
+            name: "Refrigerante".to_string(),
+            item_type: item::ItemType::Revenda,
+            unit_id: un,
+            track_stock: true,
+            allow_negative_stock: false,
+            min_stock_qty: dec!(0),
+        },
+    )
+    .await
+    .unwrap();
+    seed_fixed_cost_and_params(&pool, &owner).await;
+
+    let result = pricing::calculate_and_record(&pool, &cashier, &soda.id, reference_date()).await;
+    assert!(matches!(result, Err(DomainError::PermissionDenied { .. })));
+
+    let recorded_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM price_calculations WHERE item_id = ?")
+        .bind(&soda.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recorded_count.0, 0, "a denied calculation must not be recorded either");
 }
