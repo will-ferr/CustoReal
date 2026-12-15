@@ -11,6 +11,9 @@ pub enum DomainError {
     #[error("item {item_id} não encontrado")]
     ItemNotFound { item_id: String },
 
+    #[error("custo fixo {fixed_cost_id} não encontrado")]
+    FixedCostNotFound { fixed_cost_id: String },
+
     #[error("ficha técnica do item {item_id} não encontrada")]
     RecipeNotFound { item_id: String },
 
@@ -25,6 +28,14 @@ pub enum DomainError {
 
     #[error("valor decimal inválido '{raw}' no campo {field}")]
     InvalidDecimal { field: &'static str, raw: String },
+
+    #[error("{field} inválido: '{raw}'")]
+    InvalidUserDecimal { field: String, raw: String },
+
+    #[error(
+        "{field}: use vírgula para separar os decimais (ex.: 1234,56), não ponto — '{raw}' é ambíguo"
+    )]
+    AmbiguousDecimalSeparator { field: String, raw: String },
 
     #[error("valor inválido '{raw}' no campo {field}")]
     InvalidEnum { field: &'static str, raw: String },

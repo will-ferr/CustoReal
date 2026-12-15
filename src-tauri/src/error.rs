@@ -70,6 +70,9 @@ impl From<DomainError> for AppError {
             | DomainError::FractionalQuantityNotAllowed { .. }
             | DomainError::ItemInUseByRecipe { .. }
             | DomainError::InactiveItemInRecipe { .. }
+            | DomainError::FixedCostNotFound { .. }
+            | DomainError::InvalidUserDecimal { .. }
+            | DomainError::AmbiguousDecimalSeparator { .. }
             | DomainError::WeakPassword { .. }
             | DomainError::InvalidArgument { .. }
             | DomainError::BootstrapRequiresEmptyUserTable

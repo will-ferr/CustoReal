@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api, CommandError } from "../lib/api";
-import { formatCurrency, formatQuantity } from "../lib/format";
+import { formatCurrency, formatQuantity, toInputDecimal } from "../lib/format";
 import {
   errorMessage,
   ITEM_TYPE_LABELS,
@@ -90,7 +90,7 @@ export function Items() {
       unitId: String(item.unitId),
       trackStock: item.trackStock,
       allowNegativeStock: item.allowNegativeStock,
-      minStockQty: item.minStockQty,
+      minStockQty: toInputDecimal(item.minStockQty),
     });
     setFormError(null);
     setEditingId(item.id);

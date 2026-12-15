@@ -19,3 +19,21 @@ export function formatQuantity(value: DecimalString): string {
   if (Number.isNaN(parsed)) return value;
   return parsed.toLocaleString("pt-BR", { maximumFractionDigits: 3 });
 }
+
+/** Converts a backend decimal string into the form an *editable* text
+ * input should show/send — dot replaced with comma, otherwise untouched.
+ * Unlike `formatCurrency`/`formatQuantity`, this is not display-only: the
+ * result is exactly what the input's value becomes, and exactly what gets
+ * sent back to a command if the user submits without touching it.
+ *
+ * Every form field editing a quantity/money value loaded from the backend
+ * must go through this, not the raw DTO string. The backend's
+ * `parse_money` rejects a bare dot with exactly 3 digits after it (e.g.
+ * "1.234") as an ambiguous thousands-vs-decimal separator — a value with
+ * 3 decimal places loaded straight from `to_text`'s dot-decimal output
+ * (e.g. a quantity of "2.125") would hit exactly that rejection on an
+ * unrelated edit (even just renaming the item) if shown with a dot
+ * instead of a comma. */
+export function toInputDecimal(value: DecimalString): string {
+  return value.replace(".", ",");
+}
