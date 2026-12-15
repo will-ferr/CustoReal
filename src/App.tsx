@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { api } from "./lib/api";
+import { api, CommandError } from "./lib/api";
 import { Bootstrap } from "./pages/Bootstrap";
 import { Login } from "./pages/Login";
-import type { User } from "./types";
+import { errorMessage, type User } from "./types";
 
 type Screen =
   | { kind: "loading" }
+  | { kind: "error"; message: string }
   | { kind: "bootstrap" }
   | { kind: "login" }
   | { kind: "authenticated"; user: User };
@@ -14,27 +15,31 @@ type Screen =
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function resolveInitialScreen() {
+  const resolveInitialScreen = useCallback(async () => {
+    setScreen({ kind: "loading" });
+    try {
       const needsBootstrap = await api.needsBootstrap();
-      if (cancelled) return;
       if (needsBootstrap) {
         setScreen({ kind: "bootstrap" });
         return;
       }
 
       const user = await api.currentUser();
-      if (cancelled) return;
       setScreen(user ? { kind: "authenticated", user } : { kind: "login" });
+    } catch (err) {
+      // A rejection here (e.g. the backend's Internal error) must not
+      // leave the app stuck on a blank "loading" screen forever — there
+      // is no later retry trigger once the initial effect has already run.
+      setScreen({
+        kind: "error",
+        message: err instanceof CommandError ? errorMessage(err.appError) : "Erro inesperado.",
+      });
     }
-
-    void resolveInitialScreen();
-    return () => {
-      cancelled = true;
-    };
   }, []);
+
+  useEffect(() => {
+    void resolveInitialScreen();
+  }, [resolveInitialScreen]);
 
   async function handleLogout() {
     await api.logout();
@@ -44,6 +49,19 @@ export function App() {
   switch (screen.kind) {
     case "loading":
       return null;
+
+    case "error":
+      return (
+        <div className="centered-screen">
+          <div className="card">
+            <h1>Não foi possível carregar</h1>
+            <p className="subtitle">{screen.message}</p>
+            <button className="primary" onClick={() => void resolveInitialScreen()}>
+              Tentar novamente
+            </button>
+          </div>
+        </div>
+      );
 
     case "bootstrap":
       return <Bootstrap onBootstrapped={(user) => setScreen({ kind: "authenticated", user })} />;

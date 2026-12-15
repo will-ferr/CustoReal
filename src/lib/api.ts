@@ -12,11 +12,22 @@ export class CommandError extends Error {
   }
 }
 
+function isAppError(value: unknown): value is AppError {
+  return typeof value === "object" && value !== null && "code" in value;
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(cmd, args);
   } catch (err) {
-    throw new CommandError(err as AppError);
+    // Every command we wrote rejects with our own serialized AppError —
+    // but Tauri's IPC can also reject with a plain string (an unknown
+    // command name, a failure to deserialize the arguments) that never
+    // went through our `From<DomainError> for AppError`. Treat anything
+    // that isn't recognizably an AppError as an opaque internal failure
+    // instead of blindly casting it and ending up with a CommandError
+    // whose `.appError.message` is silently `undefined`.
+    throw new CommandError(isAppError(err) ? err : { code: "Internal", message: null });
   }
 }
 
