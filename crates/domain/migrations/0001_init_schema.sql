@@ -9,7 +9,9 @@
 --     reference tables (units_of_measure, payment_methods), which use
 --     INTEGER AUTOINCREMENT.
 
-PRAGMA foreign_keys = ON;
+-- Note: foreign_keys is enabled per-connection in db::connect, not here —
+-- PRAGMA statements have no effect inside the transaction sqlx wraps
+-- migrations in.
 
 -- ───────────────────────────── Users & roles ─────────────────────────────
 
@@ -97,13 +99,20 @@ CREATE INDEX idx_stock_movements_reference ON stock_movements (reference_type, r
 -- Header of the recipe/technical sheet for a 'fabricado' item.
 CREATE TABLE recipes (
     id            TEXT PRIMARY KEY,
-    item_id       TEXT NOT NULL UNIQUE REFERENCES items (id),
+    item_id       TEXT NOT NULL REFERENCES items (id),
     yield_qty     TEXT NOT NULL DEFAULT '1',
     yield_unit_id INTEGER NOT NULL REFERENCES units_of_measure (id),
     active        INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+-- Only one ACTIVE recipe per item at a time — deactivating one and creating
+-- a replacement is how a recipe is "edited", keeping old calculations
+-- (price_calculations) pointing at the recipe version that was actually
+-- active when they ran. Inactive rows for the same item_id are allowed to
+-- pile up, which a plain UNIQUE constraint on the column would forbid.
+CREATE UNIQUE INDEX ux_recipes_item_active ON recipes (item_id) WHERE active = 1;
 
 -- Ingredients that make up the recipe, each with an individual prep-loss
 -- percentage (e.g. peeling/evaporation), on top of the general loss/shrinkage
@@ -159,7 +168,10 @@ CREATE TABLE pricing_parameters (
     created_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
-CREATE INDEX idx_pricing_parameters_active ON pricing_parameters (active);
+-- At most one active parameter set at any time — set_active() deactivates
+-- the previous row and inserts the new one in the same transaction, but this
+-- index is what actually guarantees it against any other write path.
+CREATE UNIQUE INDEX ux_pricing_parameters_active ON pricing_parameters (active) WHERE active = 1;
 
 -- History/audit trail of every recommended-price calculation ever run.
 CREATE TABLE price_calculations (
@@ -217,3 +229,34 @@ CREATE TABLE audit_log (
 );
 
 CREATE INDEX idx_audit_log_entity ON audit_log (entity_type, entity_id);
+
+-- ───────────────────────────── Timestamp maintenance ─────────────────────────────
+
+-- Auto-bumps updated_at on every UPDATE, so call sites never have to
+-- remember to set it themselves. The WHEN guard only skips the bump if the
+-- caller explicitly wrote a new updated_at value in the same statement, and
+-- (with SQLite's default recursive_triggers = OFF) the UPDATE inside the
+-- trigger body does not re-fire this trigger.
+CREATE TRIGGER trg_items_updated_at AFTER UPDATE ON items
+FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+BEGIN
+    UPDATE items SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER trg_recipes_updated_at AFTER UPDATE ON recipes
+FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+BEGIN
+    UPDATE recipes SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER trg_fixed_costs_updated_at AFTER UPDATE ON fixed_costs
+FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+BEGIN
+    UPDATE fixed_costs SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER trg_users_updated_at AFTER UPDATE ON users
+FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
+BEGIN
+    UPDATE users SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+END;

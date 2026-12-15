@@ -26,11 +26,58 @@ pub enum DomainError {
     #[error("valor decimal inválido '{raw}' no campo {field}")]
     InvalidDecimal { field: &'static str, raw: String },
 
+    #[error("valor inválido '{raw}' no campo {field}")]
+    InvalidEnum { field: &'static str, raw: String },
+
     #[error("quantidade deve ser positiva, recebido {value}")]
     NonPositiveQuantity { value: Decimal },
 
+    #[error("percentual inválido para {field}: {value}% (deve estar entre 0 e 100)")]
+    InvalidPercentage { field: &'static str, value: Decimal },
+
     #[error("nenhum parâmetro de precificação ativo cadastrado")]
     NoActivePricingParameters,
+
+    #[error("item {item_id} deve ser do tipo '{expected}' para esta operação")]
+    WrongItemType { item_id: String, expected: &'static str },
+
+    #[error("um componente da ficha técnica não pode ser o próprio item {item_id}")]
+    RecipeSelfReference { item_id: String },
+
+    #[error(
+        "unidade do componente ({component_unit_id}) difere da unidade cadastrada do insumo {item_id} ({item_unit_id}); conversão de unidade ainda não é suportada"
+    )]
+    RecipeUnitMismatch {
+        item_id: String,
+        component_unit_id: i64,
+        item_unit_id: i64,
+    },
+
+    #[error("já existe uma ficha técnica ativa para o item {item_id}")]
+    RecipeAlreadyExists { item_id: String },
+
+    #[error("valor de {field} não pode ser negativo: {value}")]
+    NegativeValue { field: &'static str, value: Decimal },
+
+    #[error("o campo {field} é obrigatório")]
+    RequiredField { field: &'static str },
+
+    #[error(
+        "margem de contribuição não positiva: preço {price} não cobre o custo variável {variable_cost}"
+    )]
+    NonPositiveContributionMargin { price: Decimal, variable_cost: Decimal },
+
+    #[error("forma de pagamento {payment_method_id} não encontrada ou inativa")]
+    PaymentMethodNotFound { payment_method_id: i64 },
+
+    #[error(
+        "unidade de rendimento da ficha técnica ({yield_unit_id}) difere da unidade cadastrada do item {item_id} ({item_unit_id})"
+    )]
+    RecipeYieldUnitMismatch {
+        item_id: String,
+        yield_unit_id: i64,
+        item_unit_id: i64,
+    },
 
     #[error(
         "soma de percentuais (imposto + taxa de pagamento + margem alvo) deve ser menor que 100%, recebido {total}%"

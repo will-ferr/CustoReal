@@ -29,7 +29,7 @@ impl ItemType {
             "insumo" => Ok(ItemType::Insumo),
             "revenda" => Ok(ItemType::Revenda),
             "fabricado" => Ok(ItemType::Fabricado),
-            other => Err(DomainError::InvalidDecimal {
+            other => Err(DomainError::InvalidEnum {
                 field: "item_type",
                 raw: other.to_string(),
             }),
@@ -171,7 +171,15 @@ pub async fn find_by_barcode(pool: &SqlitePool, barcode: &str) -> DomainResult<O
 
 /// Items whose cached stock balance is at or below their minimum threshold —
 /// drives the low-stock alert list. Only evaluated for items that opted into
-/// stock tracking.
+/// stock tracking AND have an actual threshold configured: min_stock_qty
+/// defaults to 0, and a brand-new item with zero stock and no threshold set
+/// is not "low on stock", it's simply not configured yet.
+///
+/// Filtering happens in Rust via `Decimal` rather than `CAST(... AS REAL)`
+/// in SQL, consistent with the rest of the codebase's "no floats near
+/// money/quantities" rule — the item catalog of a small business is small
+/// enough that fetching active, stock-tracked items and filtering in
+/// memory is not a performance concern.
 pub async fn list_low_stock(pool: &SqlitePool) -> DomainResult<Vec<Item>> {
     let rows = sqlx::query_as::<_, ItemRow>(
         r#"
@@ -179,14 +187,17 @@ pub async fn list_low_stock(pool: &SqlitePool) -> DomainResult<Vec<Item>> {
                allow_negative_stock, min_stock_qty, current_stock_qty,
                average_cost, last_purchase_cost, sale_price, active
         FROM items
-        WHERE active = 1
-          AND track_stock = 1
-          AND CAST(current_stock_qty AS REAL) <= CAST(min_stock_qty AS REAL)
+        WHERE active = 1 AND track_stock = 1
         ORDER BY name
         "#,
     )
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter().map(Item::try_from).collect()
+    let items: Vec<Item> = rows.into_iter().map(Item::try_from).collect::<DomainResult<_>>()?;
+
+    Ok(items
+        .into_iter()
+        .filter(|item| item.min_stock_qty > Decimal::ZERO && item.current_stock_qty <= item.min_stock_qty)
+        .collect())
 }

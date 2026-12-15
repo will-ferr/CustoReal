@@ -40,8 +40,63 @@ pub struct NewRecipe {
 /// Creates the recipe header and its components in a single transaction —
 /// a recipe with no ingredients, or ingredients with no header, is never
 /// visible to readers.
+///
+/// Validates, before writing anything:
+///   * `item_id` is itself a `fabricado` item (a recipe only makes sense for
+///     something that gets produced from other items);
+///   * `yield_qty` and every component `quantity` are positive;
+///   * every `loss_percent` is in `[0, 100)` — 100% loss would mean the
+///     component is fully consumed producing zero usable output;
+///   * no component references the recipe's own item (would make cost
+///     calculation recurse forever);
+///   * no component is itself a `fabricado` item — recipes only consume raw
+///     ingredients/resale items, so a cycle through nested recipes can never
+///     be constructed in the first place;
+///   * each component's `unit_id` matches that item's own catalog unit —
+///     Phase 1 has no unit-conversion table, so a mismatch (e.g. recording
+///     grams against an item catalogued in kilograms) would silently skew
+///     the computed cost by orders of magnitude instead of being rejected.
 pub async fn create(pool: &SqlitePool, new_recipe: NewRecipe) -> DomainResult<Recipe> {
+    if new_recipe.yield_qty <= Decimal::ZERO {
+        return Err(DomainError::NonPositiveQuantity {
+            value: new_recipe.yield_qty,
+        });
+    }
+
     let mut tx = pool.begin().await?;
+
+    let item_row: Option<(String, i64)> =
+        sqlx::query_as("SELECT item_type, unit_id FROM items WHERE id = ?")
+            .bind(&new_recipe.item_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let (item_type, item_unit_id) = item_row.ok_or_else(|| DomainError::ItemNotFound {
+        item_id: new_recipe.item_id.clone(),
+    })?;
+    if item_type != "fabricado" {
+        return Err(DomainError::WrongItemType {
+            item_id: new_recipe.item_id.clone(),
+            expected: "fabricado",
+        });
+    }
+    if item_unit_id != new_recipe.yield_unit_id {
+        return Err(DomainError::RecipeYieldUnitMismatch {
+            item_id: new_recipe.item_id.clone(),
+            yield_unit_id: new_recipe.yield_unit_id,
+            item_unit_id,
+        });
+    }
+
+    let existing_active: Option<String> =
+        sqlx::query_scalar("SELECT id FROM recipes WHERE item_id = ? AND active = 1")
+            .bind(&new_recipe.item_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if existing_active.is_some() {
+        return Err(DomainError::RecipeAlreadyExists {
+            item_id: new_recipe.item_id.clone(),
+        });
+    }
 
     let recipe_id = Uuid::new_v4().to_string();
     sqlx::query(
@@ -56,6 +111,47 @@ pub async fn create(pool: &SqlitePool, new_recipe: NewRecipe) -> DomainResult<Re
 
     let mut components = Vec::with_capacity(new_recipe.components.len());
     for component in new_recipe.components {
+        if component.component_item_id == new_recipe.item_id {
+            return Err(DomainError::RecipeSelfReference {
+                item_id: new_recipe.item_id.clone(),
+            });
+        }
+        if component.quantity <= Decimal::ZERO {
+            return Err(DomainError::NonPositiveQuantity {
+                value: component.quantity,
+            });
+        }
+        if !(Decimal::ZERO..Decimal::ONE_HUNDRED).contains(&component.loss_percent) {
+            return Err(DomainError::InvalidPercentage {
+                field: "recipe_component.loss_percent",
+                value: component.loss_percent,
+            });
+        }
+
+        let component_row: Option<(String, i64)> =
+            sqlx::query_as("SELECT item_type, unit_id FROM items WHERE id = ?")
+                .bind(&component.component_item_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let (component_item_type, component_catalog_unit_id) =
+            component_row.ok_or_else(|| DomainError::ItemNotFound {
+                item_id: component.component_item_id.clone(),
+            })?;
+
+        if component_item_type == "fabricado" {
+            return Err(DomainError::WrongItemType {
+                item_id: component.component_item_id.clone(),
+                expected: "insumo ou revenda",
+            });
+        }
+        if component_catalog_unit_id != component.unit_id {
+            return Err(DomainError::RecipeUnitMismatch {
+                item_id: component.component_item_id.clone(),
+                component_unit_id: component.unit_id,
+                item_unit_id: component_catalog_unit_id,
+            });
+        }
+
         let component_id = Uuid::new_v4().to_string();
         sqlx::query(
             r#"
