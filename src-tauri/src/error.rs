@@ -1,9 +1,17 @@
+use std::time::{Duration, Instant};
+
 use custoreal_domain::auth::AuthenticatedUser;
 use custoreal_domain::DomainError;
 use serde::Serialize;
 use tauri::State;
 
 use crate::state::AppState;
+
+/// How long a session may sit idle before it's treated as logged out. A
+/// shared till is the scenario this protects: the owner logs in, steps
+/// away, and whoever uses the terminal next inherits their session instead
+/// of landing back on the login screen.
+const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// What the frontend is allowed to see when a command fails. Deliberately
 /// not `DomainError` or any wrapper around it that forwards `.to_string()`
@@ -74,7 +82,11 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidDecimal { .. }
             | DomainError::InvalidEnum { .. }
             | DomainError::PasswordHash(_) => {
-                eprintln!("[custoreal] internal error: {err}");
+                // Captured by tauri-plugin-log (file + stdout) instead of a
+                // bare eprintln! — in a release build there is no console
+                // attached (windows_subsystem = "windows"), so eprintln!
+                // output would otherwise go nowhere anyone could ever read.
+                log::error!("internal error: {err}");
                 AppError::Internal
             }
         }
@@ -83,14 +95,31 @@ impl From<DomainError> for AppError {
 
 pub type AppResult<T> = Result<T, AppError>;
 
-/// Every command that requires a logged-in user calls this first, instead
+/// Returns the current session's user, if any — refreshing its activity
+/// timestamp on the way out — or clears and returns `None` if it's been
+/// idle past [`SESSION_IDLE_TIMEOUT`]. Called by every command that reads
+/// or depends on "who is logged in", including read-only ones
+/// (`current_user`): any interaction with the app counts as activity, not
+/// just state-changing commands.
+pub async fn touch_session(state: &State<'_, AppState>) -> Option<AuthenticatedUser> {
+    let mut guard = state.session.lock().await;
+    match guard.as_mut() {
+        Some(entry) if entry.last_activity.elapsed() < SESSION_IDLE_TIMEOUT => {
+            entry.last_activity = Instant::now();
+            Some(entry.user.clone())
+        }
+        Some(_) => {
+            *guard = None;
+            None
+        }
+        None => None,
+    }
+}
+
+/// Every command that *requires* a logged-in user calls this first, instead
 /// of accepting a user id/role as a plain argument — the frontend supplies
-/// neither; both come from whoever last called the `login` command.
+/// neither; both come from whoever last called the `login` command, and
+/// only as long as that session hasn't gone idle.
 pub async fn require_session(state: &State<'_, AppState>) -> AppResult<AuthenticatedUser> {
-    state
-        .session
-        .lock()
-        .await
-        .clone()
-        .ok_or(AppError::NotAuthenticated)
+    touch_session(state).await.ok_or(AppError::NotAuthenticated)
 }

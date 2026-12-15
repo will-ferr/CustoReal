@@ -1,8 +1,27 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use custoreal_domain::auth::AuthenticatedUser;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
+
+/// A logged-in session plus when it was last used — [`crate::error::touch_session`]
+/// is what enforces the idle timeout this `last_activity` field exists for.
+pub struct SessionEntry {
+    pub user: AuthenticatedUser,
+    pub last_activity: Instant,
+}
+
+/// Per-username login failure tracking for [`crate::commands::auth::login`]'s
+/// rate limit. Keyed by the same normalized (trimmed+lowercased) username
+/// `authenticate` itself matches on. Deliberately in-memory only — it resets
+/// on every app restart, which is fine for a brute-force *slowdown*, not a
+/// durable lockout record.
+pub struct LoginFailures {
+    pub count: u32,
+    pub locked_until: Option<Instant>,
+}
 
 /// Shared application state. `session` is the only place the identity of
 /// "who is using the app right now" lives — the frontend is never trusted
@@ -11,5 +30,6 @@ use tokio::sync::Mutex;
 pub struct AppState {
     pub pool: SqlitePool,
     pub db_path: PathBuf,
-    pub session: Mutex<Option<AuthenticatedUser>>,
+    pub session: Mutex<Option<SessionEntry>>,
+    pub login_failures: Mutex<HashMap<String, LoginFailures>>,
 }

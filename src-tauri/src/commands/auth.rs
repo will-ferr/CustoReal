@@ -1,9 +1,23 @@
+use std::time::{Duration, Instant};
+
 use custoreal_domain::auth;
 use tauri::State;
 
 use crate::dto::UserDto;
-use crate::error::{require_session, AppResult};
-use crate::state::AppState;
+use crate::error::{require_session, touch_session, AppError, AppResult};
+use crate::state::{AppState, LoginFailures, SessionEntry};
+
+/// After this many consecutive failed attempts for a given username, that
+/// username is locked out for [`LOCKOUT_DURATION`]. Argon2id already makes
+/// each individual attempt slow; this adds a coarser backstop so a script
+/// hammering the login command on a shared till can't just brute-force
+/// through however many guesses-per-second Argon2's cost settings allow.
+const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+const LOCKOUT_DURATION: Duration = Duration::from_secs(30);
+
+fn login_key(username: &str) -> String {
+    username.trim().to_lowercase()
+}
 
 /// Verifies the given credentials and, on success, stores the resulting
 /// `AuthenticatedUser` in backend-held session state — never in anything
@@ -11,12 +25,45 @@ use crate::state::AppState;
 /// re-authenticating.
 #[tauri::command]
 pub async fn login(state: State<'_, AppState>, username: String, password: String) -> AppResult<UserDto> {
-    let user = auth::authenticate(&state.pool, &username, &password).await?;
-    let dto = UserDto::from(&user);
+    let key = login_key(&username);
 
-    *state.session.lock().await = Some(user);
+    if let Some(record) = state.login_failures.lock().await.get(&key) {
+        if let Some(locked_until) = record.locked_until {
+            let now = Instant::now();
+            if now < locked_until {
+                let remaining = (locked_until - now).as_secs() + 1;
+                return Err(AppError::Validation(format!(
+                    "Muitas tentativas. Aguarde {remaining}s antes de tentar novamente."
+                )));
+            }
+        }
+    }
 
-    Ok(dto)
+    match auth::authenticate(&state.pool, &username, &password).await {
+        Ok(user) => {
+            state.login_failures.lock().await.remove(&key);
+
+            let dto = UserDto::from(&user);
+            *state.session.lock().await = Some(SessionEntry {
+                user,
+                last_activity: Instant::now(),
+            });
+            Ok(dto)
+        }
+        Err(err) => {
+            let mut failures = state.login_failures.lock().await;
+            let record = failures.entry(key).or_insert(LoginFailures {
+                count: 0,
+                locked_until: None,
+            });
+            record.count += 1;
+            if record.count >= MAX_CONSECUTIVE_FAILURES {
+                record.locked_until = Some(Instant::now() + LOCKOUT_DURATION);
+                record.count = 0;
+            }
+            Err(err.into())
+        }
+    }
 }
 
 #[tauri::command]
@@ -28,10 +75,13 @@ pub async fn logout(state: State<'_, AppState>) -> AppResult<()> {
 /// Lets the frontend ask "who, if anyone, is currently logged in?" on
 /// startup — there is no other way for it to know, since the session lives
 /// entirely in backend state and nothing about it is persisted to local
-/// storage or any other frontend-controlled location.
+/// storage or any other frontend-controlled location. Also subject to the
+/// same idle timeout as every other session read: an old, abandoned
+/// session reported here as "still logged in" would be exactly the
+/// shared-till handoff problem the timeout exists to prevent.
 #[tauri::command]
 pub async fn current_user(state: State<'_, AppState>) -> AppResult<Option<UserDto>> {
-    Ok(state.session.lock().await.as_ref().map(UserDto::from))
+    Ok(touch_session(&state).await.as_ref().map(UserDto::from))
 }
 
 /// Used only by the first-run screen: succeeds exactly once, when the
@@ -59,7 +109,10 @@ pub async fn bootstrap_owner(
     // data this command already happens to have on hand.
     let user = auth::authenticate(&state.pool, &username, &password).await?;
     let dto = UserDto::from(&user);
-    *state.session.lock().await = Some(user);
+    *state.session.lock().await = Some(SessionEntry {
+        user,
+        last_activity: Instant::now(),
+    });
 
     Ok(dto)
 }
@@ -85,7 +138,13 @@ pub async fn create_user(
     role: String,
 ) -> AppResult<()> {
     let actor = require_session(&state).await?;
-    let role = auth::Role::parse(&role)?;
+    // An invalid role string here is a bad argument from this call's
+    // caller, not an internal/corrupted-data problem — Role::parse's
+    // InvalidEnum would otherwise fall through the generic DomainError
+    // mapping into AppError::Internal, which logs it as unexpected and
+    // tells the user "erro interno" for what is really just bad input.
+    let role = auth::Role::parse(&role)
+        .map_err(|_| AppError::Validation("perfil inválido".to_string()))?;
 
     auth::create_user(
         &state.pool,
