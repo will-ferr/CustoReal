@@ -515,11 +515,15 @@ pub async fn set_active(
     let mut tx = pool.begin().await?;
 
     if !active {
-        let used_by: Option<String> = sqlx::query_scalar(
+        // Names, not ids — an error a user has to act on ("desative a
+        // ficha técnica de X primeiro") needs to say which dish, not a
+        // UUID nobody looking at the screen can map back to anything.
+        let used_by_name: Option<String> = sqlx::query_scalar(
             r#"
-            SELECT r.item_id
+            SELECT i.name
             FROM recipe_components rc
             JOIN recipes r ON r.id = rc.recipe_id
+            JOIN items i ON i.id = r.item_id
             WHERE rc.component_item_id = ? AND r.active = 1
             LIMIT 1
             "#,
@@ -528,11 +532,16 @@ pub async fn set_active(
         .fetch_optional(&mut *tx)
         .await?;
 
-        if let Some(used_by_item_id) = used_by {
-            return Err(DomainError::ItemInUseByRecipe {
+        if let Some(used_by_name) = used_by_name {
+            let item_name: Option<String> = sqlx::query_scalar("SELECT name FROM items WHERE id = ?")
+                .bind(item_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let item_name = item_name.ok_or_else(|| DomainError::ItemNotFound {
                 item_id: item_id.to_string(),
-                used_by_item_id,
-            });
+            })?;
+
+            return Err(DomainError::ItemInUseByRecipe { item_name, used_by_name });
         }
     }
 

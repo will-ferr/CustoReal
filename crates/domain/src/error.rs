@@ -96,13 +96,11 @@ pub enum DomainError {
     #[error("quantidade {value} não é compatível com a unidade {unit_code}, que não aceita fração")]
     FractionalQuantityNotAllowed { unit_code: String, value: Decimal },
 
-    #[error(
-        "item {item_id} não pode ser desativado: usado na ficha técnica do item {used_by_item_id}"
-    )]
-    ItemInUseByRecipe {
-        item_id: String,
-        used_by_item_id: String,
-    },
+    #[error("item '{item_name}' não pode ser desativado: usado na ficha técnica de '{used_by_name}'")]
+    ItemInUseByRecipe { item_name: String, used_by_name: String },
+
+    #[error("item {item_id} está inativo e não pode ser usado em uma nova ficha técnica")]
+    InactiveItemInRecipe { item_id: String },
 
     #[error("senha fraca: {reason}")]
     WeakPassword { reason: &'static str },

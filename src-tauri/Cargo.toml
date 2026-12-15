@@ -20,6 +20,9 @@ tokio = { workspace = true }
 rust_decimal = { workspace = true }
 chrono = { workspace = true }
 
+[dev-dependencies]
+rust_decimal_macros = { workspace = true }
+
 [[bin]]
 name = "custoreal-app"
 path = "src/main.rs"

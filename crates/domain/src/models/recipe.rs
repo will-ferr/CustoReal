@@ -65,18 +65,23 @@ pub async fn create(pool: &SqlitePool, new_recipe: NewRecipe) -> DomainResult<Re
 
     let mut tx = pool.begin().await?;
 
-    let item_row: Option<(String, i64)> =
-        sqlx::query_as("SELECT item_type, unit_id FROM items WHERE id = ?")
+    let item_row: Option<(String, i64, bool)> =
+        sqlx::query_as("SELECT item_type, unit_id, active FROM items WHERE id = ?")
             .bind(&new_recipe.item_id)
             .fetch_optional(&mut *tx)
             .await?;
-    let (item_type, item_unit_id) = item_row.ok_or_else(|| DomainError::ItemNotFound {
+    let (item_type, item_unit_id, item_active) = item_row.ok_or_else(|| DomainError::ItemNotFound {
         item_id: new_recipe.item_id.clone(),
     })?;
     if item_type != "fabricado" {
         return Err(DomainError::WrongItemType {
             item_id: new_recipe.item_id.clone(),
             expected: "fabricado",
+        });
+    }
+    if !item_active {
+        return Err(DomainError::InactiveItemInRecipe {
+            item_id: new_recipe.item_id.clone(),
         });
     }
     if item_unit_id != new_recipe.yield_unit_id {
@@ -128,12 +133,12 @@ pub async fn create(pool: &SqlitePool, new_recipe: NewRecipe) -> DomainResult<Re
             });
         }
 
-        let component_row: Option<(String, i64)> =
-            sqlx::query_as("SELECT item_type, unit_id FROM items WHERE id = ?")
+        let component_row: Option<(String, i64, bool)> =
+            sqlx::query_as("SELECT item_type, unit_id, active FROM items WHERE id = ?")
                 .bind(&component.component_item_id)
                 .fetch_optional(&mut *tx)
                 .await?;
-        let (component_item_type, component_catalog_unit_id) =
+        let (component_item_type, component_catalog_unit_id, component_active) =
             component_row.ok_or_else(|| DomainError::ItemNotFound {
                 item_id: component.component_item_id.clone(),
             })?;
@@ -142,6 +147,11 @@ pub async fn create(pool: &SqlitePool, new_recipe: NewRecipe) -> DomainResult<Re
             return Err(DomainError::WrongItemType {
                 item_id: component.component_item_id.clone(),
                 expected: "insumo ou revenda",
+            });
+        }
+        if !component_active {
+            return Err(DomainError::InactiveItemInRecipe {
+                item_id: component.component_item_id.clone(),
             });
         }
         if component_catalog_unit_id != component.unit_id {

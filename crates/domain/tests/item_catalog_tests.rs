@@ -347,9 +347,82 @@ async fn set_active_false_is_refused_while_an_active_recipe_still_uses_the_item(
     let result = item::set_active(&pool, &owner, &flour.id, false).await;
     assert!(matches!(
         result,
-        Err(DomainError::ItemInUseByRecipe { used_by_item_id, .. }) if used_by_item_id == bread.id
+        Err(DomainError::ItemInUseByRecipe { used_by_name, .. }) if used_by_name == bread.name
     ));
 
     let unchanged = item::find_by_id(&pool, &flour.id).await.unwrap().unwrap();
     assert!(unchanged.active);
+}
+
+#[tokio::test]
+async fn recipe_create_rejects_an_inactive_component() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit_id(&pool, "UN").await;
+
+    let flour = item::create(&pool, &owner, item::NewItem { item_type: item::ItemType::Insumo, ..base_new_item("Farinha", un) })
+        .await
+        .unwrap();
+    item::set_active(&pool, &owner, &flour.id, false).await.unwrap();
+
+    let bread = item::create(&pool, &owner, item::NewItem { item_type: item::ItemType::Fabricado, ..base_new_item("Pão", un) })
+        .await
+        .unwrap();
+
+    let result = recipe::create(
+        &pool,
+        recipe::NewRecipe {
+            item_id: bread.id.clone(),
+            yield_qty: dec!(1),
+            yield_unit_id: un,
+            components: vec![recipe::NewComponent {
+                component_item_id: flour.id.clone(),
+                quantity: dec!(1),
+                unit_id: un,
+                loss_percent: dec!(0),
+            }],
+        },
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(DomainError::InactiveItemInRecipe { item_id }) if item_id == flour.id
+    ));
+}
+
+#[tokio::test]
+async fn recipe_create_rejects_an_inactive_target_item() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit_id(&pool, "UN").await;
+
+    let flour = item::create(&pool, &owner, item::NewItem { item_type: item::ItemType::Insumo, ..base_new_item("Farinha", un) })
+        .await
+        .unwrap();
+    let bread = item::create(&pool, &owner, item::NewItem { item_type: item::ItemType::Fabricado, ..base_new_item("Pão", un) })
+        .await
+        .unwrap();
+    item::set_active(&pool, &owner, &bread.id, false).await.unwrap();
+
+    let result = recipe::create(
+        &pool,
+        recipe::NewRecipe {
+            item_id: bread.id.clone(),
+            yield_qty: dec!(1),
+            yield_unit_id: un,
+            components: vec![recipe::NewComponent {
+                component_item_id: flour.id.clone(),
+                quantity: dec!(1),
+                unit_id: un,
+                loss_percent: dec!(0),
+            }],
+        },
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(DomainError::InactiveItemInRecipe { item_id }) if item_id == bread.id
+    ));
 }
