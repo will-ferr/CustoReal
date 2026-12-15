@@ -21,6 +21,7 @@ pub struct NewUser {
 /// `&AuthenticatedUser` instead of a bare `Role` plus an optional id
 /// string — a caller cannot claim a role, or an identity, it didn't
 /// actually authenticate as.
+#[derive(Clone)]
 pub struct AuthenticatedUser {
     id: String,
     username: String,
@@ -100,6 +101,15 @@ pub async fn create_user(
 ) -> DomainResult<String> {
     actor.role().require(Action::ManageUsers)?;
     insert_user(pool, new_user).await
+}
+
+/// Whether the first-run ("create the owner account") screen should be
+/// shown — true only for a brand-new installation with no accounts yet.
+pub async fn any_user_exists(pool: &SqlitePool) -> DomainResult<bool> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(pool)
+        .await?;
+    Ok(count > 0)
 }
 
 /// Creates the very first account. There is necessarily no one with
