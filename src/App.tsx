@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api, CommandError } from "./lib/api";
 import { Bootstrap } from "./pages/Bootstrap";
+import { Items } from "./pages/Items";
 import { Login } from "./pages/Login";
 import { errorMessage, type User } from "./types";
 
@@ -112,10 +113,7 @@ export function App() {
             </div>
           </header>
           <main className="app-body">
-            <p>
-              Próximas telas: cadastros, calculadora de preço recomendado, movimentação de
-              estoque e frente de venda.
-            </p>
+            <Items />
           </main>
         </div>
       );

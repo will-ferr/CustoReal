@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-import type { AppError, Role, User } from "../types";
+import type { AppError, Item, ItemType, NewItemInput, Role, Unit, UpdateItemInput, User } from "../types";
 
 /** Wraps a rejected Tauri command's payload — already the serialized
  * `AppError` shape from the backend — so call sites can catch one typed
@@ -43,4 +43,11 @@ export const api = {
     call<User>("bootstrap_owner", { username, password }),
   createUser: (username: string, password: string, role: Role) =>
     call<void>("create_user", { username, password, role }),
+  listUnits: () => call<Unit[]>("list_units"),
+  listItems: (itemType?: ItemType) => call<Item[]>("list_items", { itemType: itemType ?? null }),
+  createItem: (payload: NewItemInput) => call<Item>("create_item", { payload }),
+  updateItem: (itemId: string, payload: UpdateItemInput) =>
+    call<void>("update_item", { itemId, payload }),
+  setItemActive: (itemId: string, active: boolean) =>
+    call<void>("set_item_active", { itemId, active }),
 };

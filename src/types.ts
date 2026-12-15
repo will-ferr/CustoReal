@@ -44,3 +44,57 @@ export function errorMessage(error: AppError): string {
  * documents that at the call site; it is still a `string` to the compiler,
  * so nothing here ever gets parsed into a `number` for arithmetic. */
 export type DecimalString = string;
+
+export type ItemType = "insumo" | "revenda" | "fabricado";
+
+export const ITEM_TYPE_LABELS: Record<ItemType, string> = {
+  insumo: "Insumo",
+  revenda: "Revenda",
+  fabricado: "Fabricado",
+};
+
+export interface Unit {
+  id: number;
+  code: string;
+  description: string;
+  allowsFraction: boolean;
+}
+
+export interface Item {
+  id: string;
+  sku: string | null;
+  barcode: string | null;
+  name: string;
+  itemType: ItemType;
+  unitId: number;
+  trackStock: boolean;
+  allowNegativeStock: boolean;
+  minStockQty: DecimalString;
+  currentStockQty: DecimalString;
+  averageCost: DecimalString;
+  lastPurchaseCost: DecimalString;
+  salePrice: DecimalString;
+  active: boolean;
+}
+
+/** Mirrors src-tauri/src/commands/items.rs::NewItemPayload. */
+export interface NewItemInput {
+  sku: string | null;
+  barcode: string | null;
+  name: string;
+  itemType: ItemType;
+  unitId: number;
+  trackStock: boolean;
+  allowNegativeStock: boolean;
+  minStockQty: DecimalString;
+}
+
+/** Mirrors src-tauri/src/commands/items.rs::UpdateItemPayload. */
+export interface UpdateItemInput {
+  name: string;
+  sku: string | null;
+  barcode: string | null;
+  minStockQty: DecimalString;
+  trackStock: boolean;
+  allowNegativeStock: boolean;
+}
