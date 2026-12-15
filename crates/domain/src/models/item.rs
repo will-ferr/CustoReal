@@ -2,6 +2,7 @@ use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+use crate::auth::{Action, Role};
 use crate::error::{DomainError, DomainResult};
 use crate::money::{parse_decimal, to_text};
 
@@ -200,4 +201,69 @@ pub async fn list_low_stock(pool: &SqlitePool) -> DomainResult<Vec<Item>> {
         .into_iter()
         .filter(|item| item.min_stock_qty > Decimal::ZERO && item.current_stock_qty <= item.min_stock_qty)
         .collect())
+}
+
+/// Manually sets an item's practiced sale price to something other than
+/// what the pricing engine recommends. Restricted to Dono/Gerente — this is
+/// exactly the kind of "critical alteration" the business asked to have
+/// audited, so every call writes an `audit_log` row with the old and new
+/// price alongside the reason given.
+pub async fn override_price(
+    pool: &SqlitePool,
+    acting_role: Role,
+    item_id: &str,
+    new_price: Decimal,
+    reason: &str,
+    created_by: Option<&str>,
+) -> DomainResult<()> {
+    acting_role.require(Action::OverridePrice)?;
+
+    if new_price < Decimal::ZERO {
+        return Err(DomainError::NegativeValue {
+            field: "sale_price",
+            value: new_price,
+        });
+    }
+    if reason.trim().is_empty() {
+        return Err(DomainError::RequiredField { field: "reason" });
+    }
+
+    let mut tx = pool.begin().await?;
+
+    let old_price_raw: Option<String> =
+        sqlx::query_scalar("SELECT sale_price FROM items WHERE id = ?")
+            .bind(item_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let old_price_raw = old_price_raw.ok_or_else(|| DomainError::ItemNotFound {
+        item_id: item_id.to_string(),
+    })?;
+    let old_price = parse_decimal("sale_price", &old_price_raw)?;
+
+    sqlx::query("UPDATE items SET sale_price = ? WHERE id = ?")
+        .bind(to_text(new_price))
+        .bind(item_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let audit_id = Uuid::new_v4().to_string();
+    let old_value = serde_json::json!({ "sale_price": to_text(old_price) }).to_string();
+    let new_value = serde_json::json!({ "sale_price": to_text(new_price), "reason": reason }).to_string();
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_log (id, user_id, action, entity_type, entity_id, old_value_json, new_value_json)
+        VALUES (?, ?, 'price_override', 'item', ?, ?, ?)
+        "#,
+    )
+    .bind(audit_id)
+    .bind(created_by)
+    .bind(item_id)
+    .bind(old_value)
+    .bind(new_value)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
 }

@@ -21,8 +21,10 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+argon2 = { workspace = true }
 
 [dev-dependencies]
 custoreal-domain = { path = ".", features = ["test-utils"] }
 tokio = { workspace = true, features = ["full"] }
 rust_decimal_macros = { workspace = true }
+uuid = { workspace = true }

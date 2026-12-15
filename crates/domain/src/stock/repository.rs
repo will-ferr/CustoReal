@@ -19,6 +19,7 @@ use rust_decimal::Decimal;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use uuid::Uuid;
 
+use crate::auth::{Action, Role};
 use crate::error::{DomainError, DomainResult};
 use crate::money::{parse_decimal, to_text};
 
@@ -47,6 +48,11 @@ pub struct AdjustmentRequest {
     pub new_quantity: Decimal,
     pub reason: String,
     pub created_by: Option<String>,
+    /// Manually overriding a stock count (rather than moving it through a
+    /// purchase or a sale) is exactly the kind of correction the business
+    /// wants restricted to Dono/Gerente — enforced before anything else in
+    /// [`adjust_inventory`].
+    pub acting_role: Role,
 }
 
 async fn begin(pool: &SqlitePool) -> DomainResult<Transaction<'static, Sqlite>> {
@@ -409,6 +415,8 @@ async fn insert_movement(
 /// changes are exactly the kind of "critical alteration" that must stay
 /// traceable to a user and a reason.
 pub async fn adjust_inventory(pool: &SqlitePool, req: AdjustmentRequest) -> DomainResult<()> {
+    req.acting_role.require(Action::AdjustStockManually)?;
+
     if req.reason.trim().is_empty() {
         return Err(DomainError::RequiredField { field: "reason" });
     }

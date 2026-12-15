@@ -83,6 +83,31 @@ pub enum DomainError {
         "soma de percentuais (imposto + taxa de pagamento + margem alvo) deve ser menor que 100%, recebido {total}%"
     )]
     UnachievableMargin { total: Decimal },
+
+    #[error("usuário ou senha inválidos")]
+    InvalidCredentials,
+
+    #[error("usuário '{username}' já existe")]
+    UsernameTaken { username: String },
+
+    #[error("senha fraca: {reason}")]
+    WeakPassword { reason: &'static str },
+
+    #[error("perfil '{role}' não tem permissão para '{action}'")]
+    PermissionDenied { role: &'static str, action: &'static str },
+
+    #[error("falha ao processar hash de senha: {0}")]
+    PasswordHash(String),
+
+    #[error("arquivo de backup inválido: {reason}")]
+    InvalidBackupFile { reason: String },
+
+    #[error("erro de E/S em '{path}': {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

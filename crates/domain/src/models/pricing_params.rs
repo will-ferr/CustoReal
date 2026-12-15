@@ -2,6 +2,7 @@ use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+use crate::auth::{Action, Role};
 use crate::error::{DomainError, DomainResult};
 use crate::money::{parse_decimal, to_text};
 
@@ -28,7 +29,13 @@ pub struct NewPricingParameters {
 /// new one in the same transaction, so there is never a moment with zero or
 /// two active rows and every past calculation keeps pointing at the
 /// parameters that were actually in force when it ran.
-pub async fn set_active(pool: &SqlitePool, new_params: NewPricingParameters) -> DomainResult<String> {
+pub async fn set_active(
+    pool: &SqlitePool,
+    acting_role: Role,
+    new_params: NewPricingParameters,
+) -> DomainResult<String> {
+    acting_role.require(Action::ManageCostsAndPricingParameters)?;
+
     let mut tx = pool.begin().await?;
 
     sqlx::query("UPDATE pricing_parameters SET active = 0 WHERE active = 1")

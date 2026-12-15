@@ -3,6 +3,7 @@ use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+use crate::auth::{Action, Role};
 use crate::error::{DomainError, DomainResult};
 use crate::money::{parse_decimal, to_text};
 
@@ -38,7 +39,15 @@ pub struct NewFixedCost {
     pub effective_from: NaiveDate,
 }
 
-pub async fn create(pool: &SqlitePool, new_cost: NewFixedCost) -> DomainResult<String> {
+/// Fixed costs are a direct input to the recommended-price formula, so
+/// changing them is restricted the same way overriding a price is.
+pub async fn create(
+    pool: &SqlitePool,
+    acting_role: Role,
+    new_cost: NewFixedCost,
+) -> DomainResult<String> {
+    acting_role.require(Action::ManageCostsAndPricingParameters)?;
+
     if new_cost.monthly_amount < Decimal::ZERO {
         return Err(DomainError::NegativeValue {
             field: "fixed_cost.monthly_amount",

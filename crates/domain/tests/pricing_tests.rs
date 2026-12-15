@@ -4,6 +4,7 @@
 //! recipes and parameters, and persisting a price_calculations row.
 
 use chrono::NaiveDate;
+use custoreal_domain::auth::Role;
 use custoreal_domain::models::{fixed_cost, item, pricing_params, recipe, unit};
 use custoreal_domain::money::to_text;
 use custoreal_domain::{db, pricing, stock, DomainError};
@@ -17,6 +18,7 @@ fn reference_date() -> NaiveDate {
 async fn seed_fixed_cost_and_params(pool: &sqlx::SqlitePool) {
     fixed_cost::create(
         pool,
+        Role::Dono,
         fixed_cost::NewFixedCost {
             name: "Aluguel".to_string(),
             category: fixed_cost::FixedCostCategory::Aluguel,
@@ -29,6 +31,7 @@ async fn seed_fixed_cost_and_params(pool: &sqlx::SqlitePool) {
 
     pricing_params::set_active(
         pool,
+        Role::Dono,
         pricing_params::NewPricingParameters {
             tax_percent: dec!(6),
             default_loss_percent: dec!(5),
