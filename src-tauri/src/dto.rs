@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use custoreal_domain::auth::AuthenticatedUser;
+use custoreal_domain::auth::{Action, AuthenticatedUser};
 use custoreal_domain::models::item::Item;
 use custoreal_domain::models::unit::UnitOfMeasure;
 use rust_decimal::Decimal;
@@ -48,8 +48,25 @@ pub fn money(value: Decimal) -> String {
 /// going through `DomainError::InvalidDecimal` (which, in every other
 /// context that error means "a row in our own database is corrupted," and
 /// is treated as `Internal` accordingly).
+///
+/// Accepts the Brazilian comma-decimal convention ("1,5") as well as the
+/// plain dot form a value read back from the backend already uses ("1.5")
+/// — a user typing what their keyboard naturally produces should not be
+/// told their input is invalid.
 pub fn parse_money(field_label: &str, raw: &str) -> AppResult<Decimal> {
-    Decimal::from_str(raw.trim())
+    let trimmed = raw.trim();
+    let normalized = match (trimmed.contains(','), trimmed.contains('.')) {
+        // Both present: "." is a thousands separator, "," is the decimal
+        // point (e.g. "1.234,56").
+        (true, true) => trimmed.replace('.', "").replace(',', "."),
+        // Only a comma: it's the decimal point (e.g. "1,5").
+        (true, false) => trimmed.replace(',', "."),
+        // Only a dot, or neither: already in the form Decimal::from_str
+        // expects.
+        (false, _) => trimmed.to_string(),
+    };
+
+    Decimal::from_str(&normalized)
         .map_err(|_| AppError::Validation(format!("{field_label} inválido: '{raw}'")))
 }
 
@@ -86,14 +103,21 @@ pub struct ItemDto {
     pub allow_negative_stock: bool,
     pub min_stock_qty: String,
     pub current_stock_qty: String,
-    pub average_cost: String,
-    pub last_purchase_cost: String,
+    /// `None` for a role without [`Action::ViewFinancialReports`] (Caixa,
+    /// Estoque) — the role matrix keeps those two out of cost/margin data,
+    /// and hiding the column in the UI alone wouldn't actually enforce
+    /// that: the command response itself must not carry the number, since
+    /// devtools can read it regardless of what the UI renders.
+    pub average_cost: Option<String>,
+    pub last_purchase_cost: Option<String>,
     pub sale_price: String,
     pub active: bool,
 }
 
-impl From<&Item> for ItemDto {
-    fn from(item: &Item) -> Self {
+impl ItemDto {
+    pub fn for_actor(item: &Item, actor: &AuthenticatedUser) -> Self {
+        let can_view_costs = actor.role().allows(Action::ViewFinancialReports);
+
         ItemDto {
             id: item.id.clone(),
             sku: item.sku.clone(),
@@ -105,8 +129,8 @@ impl From<&Item> for ItemDto {
             allow_negative_stock: item.allow_negative_stock,
             min_stock_qty: money(item.min_stock_qty),
             current_stock_qty: money(item.current_stock_qty),
-            average_cost: money(item.average_cost),
-            last_purchase_cost: money(item.last_purchase_cost),
+            average_cost: can_view_costs.then(|| money(item.average_cost)),
+            last_purchase_cost: can_view_costs.then(|| money(item.last_purchase_cost)),
             sale_price: money(item.sale_price),
             active: item.active,
         }

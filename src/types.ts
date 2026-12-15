@@ -71,8 +71,11 @@ export interface Item {
   allowNegativeStock: boolean;
   minStockQty: DecimalString;
   currentStockQty: DecimalString;
-  averageCost: DecimalString;
-  lastPurchaseCost: DecimalString;
+  /** `null` when the logged-in role can't see cost/margin data (Caixa,
+   * Estoque) — the backend omits these entirely rather than sending a
+   * real value the UI is merely told not to show. */
+  averageCost: DecimalString | null;
+  lastPurchaseCost: DecimalString | null;
   salePrice: DecimalString;
   active: boolean;
 }

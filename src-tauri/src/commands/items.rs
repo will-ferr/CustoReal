@@ -27,11 +27,11 @@ pub async fn list_items(
     state: State<'_, AppState>,
     item_type: Option<String>,
 ) -> AppResult<Vec<ItemDto>> {
-    require_session(&state).await?;
+    let actor = require_session(&state).await?;
 
     let filter = parse_item_type_filter(item_type)?;
     let items = item::list_all(&state.pool, filter).await?;
-    Ok(items.iter().map(ItemDto::from).collect())
+    Ok(items.iter().map(|item| ItemDto::for_actor(item, &actor)).collect())
 }
 
 /// Request shape for creating an item. `min_stock_qty` arrives as the
@@ -53,7 +53,7 @@ pub struct NewItemPayload {
 
 #[tauri::command]
 pub async fn create_item(state: State<'_, AppState>, payload: NewItemPayload) -> AppResult<ItemDto> {
-    require_session(&state).await?;
+    let actor = require_session(&state).await?;
 
     let item_type = item::ItemType::parse(&payload.item_type)
         .map_err(|_| AppError::Validation("tipo de item inválido".to_string()))?;
@@ -61,6 +61,7 @@ pub async fn create_item(state: State<'_, AppState>, payload: NewItemPayload) ->
 
     let created = item::create(
         &state.pool,
+        &actor,
         item::NewItem {
             sku: non_empty(payload.sku),
             barcode: non_empty(payload.barcode),
@@ -74,7 +75,7 @@ pub async fn create_item(state: State<'_, AppState>, payload: NewItemPayload) ->
     )
     .await?;
 
-    Ok(ItemDto::from(&created))
+    Ok(ItemDto::for_actor(&created, &actor))
 }
 
 #[derive(serde::Deserialize)]
@@ -94,12 +95,13 @@ pub async fn update_item(
     item_id: String,
     payload: UpdateItemPayload,
 ) -> AppResult<()> {
-    require_session(&state).await?;
+    let actor = require_session(&state).await?;
 
     let min_stock_qty = parse_money("estoque mínimo", &payload.min_stock_qty)?;
 
     item::update_basic_info(
         &state.pool,
+        &actor,
         &item_id,
         item::ItemUpdate {
             name: payload.name,
@@ -121,8 +123,8 @@ pub async fn set_item_active(
     item_id: String,
     active: bool,
 ) -> AppResult<()> {
-    require_session(&state).await?;
-    item::set_active(&state.pool, &item_id, active).await?;
+    let actor = require_session(&state).await?;
+    item::set_active(&state.pool, &actor, &item_id, active).await?;
     Ok(())
 }
 
