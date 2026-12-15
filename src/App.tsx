@@ -41,6 +41,34 @@ export function App() {
     void resolveInitialScreen();
   }, [resolveInitialScreen]);
 
+  // The backend expires an idle session on its own (see
+  // src-tauri/src/error.rs::touch_session), but nothing pushes that change
+  // to an already-open window — without this poll, a session that expired
+  // ten minutes ago would still look "logged in" here until the user
+  // happened to click something. current_user deliberately checks without
+  // refreshing the session's own activity timestamp (see peek_session), so
+  // this poll cannot itself be the "activity" that keeps the session alive.
+  useEffect(() => {
+    if (screen.kind !== "authenticated") return;
+
+    const intervalId = window.setInterval(() => {
+      void api
+        .currentUser()
+        .then((user) => {
+          if (!user) {
+            setScreen({ kind: "login" });
+          }
+        })
+        .catch(() => {
+          // A transient failure here (e.g. the backend's Internal error)
+          // should not kick an otherwise-valid session back to the login
+          // screen — just skip this tick and let the next poll retry.
+        });
+    }, 60_000);
+
+    return () => window.clearInterval(intervalId);
+  }, [screen.kind]);
+
   async function handleLogout() {
     await api.logout();
     setScreen({ kind: "login" });
