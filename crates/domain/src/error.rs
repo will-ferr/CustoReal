@@ -93,6 +93,17 @@ pub enum DomainError {
     #[error("já existe um item com {field} '{value}'")]
     DuplicateValue { field: &'static str, value: String },
 
+    #[error("quantidade {value} não é compatível com a unidade {unit_code}, que não aceita fração")]
+    FractionalQuantityNotAllowed { unit_code: String, value: Decimal },
+
+    #[error(
+        "item {item_id} não pode ser desativado: usado na ficha técnica do item {used_by_item_id}"
+    )]
+    ItemInUseByRecipe {
+        item_id: String,
+        used_by_item_id: String,
+    },
+
     #[error("senha fraca: {reason}")]
     WeakPassword { reason: &'static str },
 

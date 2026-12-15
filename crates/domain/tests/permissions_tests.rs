@@ -44,10 +44,11 @@ async fn make_actor(
     auth::authenticate(pool, username, "senha-bem-forte").await.unwrap()
 }
 
-async fn create_revenda_item(pool: &sqlx::SqlitePool) -> item::Item {
+async fn create_revenda_item(pool: &sqlx::SqlitePool, actor: &AuthenticatedUser) -> item::Item {
     let unit_id = unit::find_by_code(pool, "UN").await.unwrap().unwrap().id;
     item::create(
         pool,
+        actor,
         item::NewItem {
             sku: None,
             barcode: None,
@@ -68,7 +69,7 @@ async fn cashier_cannot_override_a_price_but_the_owner_can() {
     let pool = db::connect_in_memory().await.unwrap();
     let owner = bootstrap(&pool).await;
     let cashier = make_actor(&pool, &owner, "caixa1", Role::Caixa).await;
-    let test_item = create_revenda_item(&pool).await;
+    let test_item = create_revenda_item(&pool, &owner).await;
 
     let denied = item::override_price(&pool, &cashier, &test_item.id, dec!(9.90), "ajuste de concorrência").await;
     assert!(matches!(denied, Err(DomainError::PermissionDenied { .. })));
@@ -101,7 +102,7 @@ async fn stockroom_role_cannot_adjust_inventory_but_the_manager_can() {
     let owner = bootstrap(&pool).await;
     let stockroom = make_actor(&pool, &owner, "estoque1", Role::Estoque).await;
     let manager = make_actor(&pool, &owner, "gerente1", Role::Gerente).await;
-    let test_item = create_revenda_item(&pool).await;
+    let test_item = create_revenda_item(&pool, &owner).await;
 
     stock::receive_purchase(
         &pool,

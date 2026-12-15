@@ -2,12 +2,29 @@
 //! SQLite database — these exercise the actual `BEGIN IMMEDIATE`
 //! transaction behavior that unit tests on pure functions can't.
 
+use custoreal_domain::auth::{self, AuthenticatedUser, Role};
 use custoreal_domain::models::{item, recipe, unit};
 use custoreal_domain::{db, stock};
 use rust_decimal_macros::dec;
 
+async fn bootstrap(pool: &sqlx::SqlitePool) -> AuthenticatedUser {
+    auth::bootstrap_owner(
+        pool,
+        auth::NewUser {
+            username: "dono".to_string(),
+            password: "senha-bem-forte".to_string(),
+            role: Role::Dono,
+        },
+    )
+    .await
+    .unwrap();
+    auth::authenticate(pool, "dono", "senha-bem-forte").await.unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn create_item(
     pool: &sqlx::SqlitePool,
+    actor: &AuthenticatedUser,
     name: &str,
     item_type: item::ItemType,
     unit_id: i64,
@@ -16,6 +33,7 @@ async fn create_item(
 ) -> item::Item {
     item::create(
         pool,
+        actor,
         item::NewItem {
             sku: None,
             barcode: None,
@@ -51,9 +69,10 @@ async fn receive(pool: &sqlx::SqlitePool, item_id: &str, quantity: rust_decimal:
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_sales_never_oversell_or_corrupt_balance() {
     let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
     let unit_id = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
 
-    let soda = create_item(&pool, "Refrigerante lata", item::ItemType::Revenda, unit_id, true, false).await;
+    let soda = create_item(&pool, &owner, "Refrigerante lata", item::ItemType::Revenda, unit_id, true, false).await;
     receive(&pool, &soda.id, dec!(10), dec!(2)).await;
 
     // Twenty concurrent buyers racing for ten cans: exactly ten must
@@ -98,13 +117,14 @@ async fn concurrent_sales_never_oversell_or_corrupt_balance() {
 #[tokio::test]
 async fn selling_a_manufactured_item_consumes_ingredients_through_its_recipe_with_loss() {
     let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
     let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
     let kg = unit::find_by_code(&pool, "KG").await.unwrap().unwrap().id;
 
-    let ground_beef = create_item(&pool, "Carne moída", item::ItemType::Insumo, kg, true, false).await;
+    let ground_beef = create_item(&pool, &owner, "Carne moída", item::ItemType::Insumo, kg, true, false).await;
     receive(&pool, &ground_beef.id, dec!(100), dec!(30)).await;
 
-    let burger = create_item(&pool, "X-Burger", item::ItemType::Fabricado, un, false, false).await;
+    let burger = create_item(&pool, &owner, "X-Burger", item::ItemType::Fabricado, un, false, false).await;
 
     recipe::create(
         &pool,
@@ -144,10 +164,11 @@ async fn selling_a_manufactured_item_consumes_ingredients_through_its_recipe_wit
 #[tokio::test]
 async fn item_allowing_negative_stock_can_be_oversold() {
     let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
     let unit_id = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
 
     let item_allowing_backorder =
-        create_item(&pool, "Item sob encomenda", item::ItemType::Revenda, unit_id, true, true).await;
+        create_item(&pool, &owner, "Item sob encomenda", item::ItemType::Revenda, unit_id, true, true).await;
     receive(&pool, &item_allowing_backorder.id, dec!(5), dec!(1)).await;
 
     stock::sell_item(
@@ -170,10 +191,11 @@ async fn item_allowing_negative_stock_can_be_oversold() {
 #[tokio::test]
 async fn item_without_negative_stock_rejects_overselling() {
     let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
     let unit_id = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
 
     let controlled_item =
-        create_item(&pool, "Item controlado", item::ItemType::Revenda, unit_id, true, false).await;
+        create_item(&pool, &owner, "Item controlado", item::ItemType::Revenda, unit_id, true, false).await;
     receive(&pool, &controlled_item.id, dec!(3), dec!(1)).await;
 
     let result = stock::sell_item(
@@ -200,15 +222,16 @@ async fn item_without_negative_stock_rejects_overselling() {
 #[tokio::test]
 async fn failed_recipe_consumption_rolls_back_every_component_decrement() {
     let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
     let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
 
-    let plentiful = create_item(&pool, "Insumo abundante", item::ItemType::Insumo, un, true, false).await;
+    let plentiful = create_item(&pool, &owner, "Insumo abundante", item::ItemType::Insumo, un, true, false).await;
     receive(&pool, &plentiful.id, dec!(100), dec!(1)).await;
 
-    let scarce = create_item(&pool, "Insumo escasso", item::ItemType::Insumo, un, true, false).await;
+    let scarce = create_item(&pool, &owner, "Insumo escasso", item::ItemType::Insumo, un, true, false).await;
     receive(&pool, &scarce.id, dec!(1), dec!(1)).await;
 
-    let combo = create_item(&pool, "Combo", item::ItemType::Fabricado, un, false, false).await;
+    let combo = create_item(&pool, &owner, "Combo", item::ItemType::Fabricado, un, false, false).await;
 
     // The recipe needs 1 unit of each per combo sold — `plentiful` can
     // cover it, `scarce` cannot. Because both decrements happen inside the

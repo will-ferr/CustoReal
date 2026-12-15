@@ -71,11 +71,13 @@ async fn set_sale_price(pool: &sqlx::SqlitePool, item_id: &str, price: rust_deci
 #[tokio::test]
 async fn happy_path_computes_recipe_cost_and_simulates_margin_against_a_practiced_price() {
     let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap_owner(&pool).await;
     let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
     let kg = unit::find_by_code(&pool, "KG").await.unwrap().unwrap().id;
 
     let ground_beef = item::create(
         &pool,
+        &owner,
         item::NewItem {
             sku: None,
             barcode: None,
@@ -106,6 +108,7 @@ async fn happy_path_computes_recipe_cost_and_simulates_margin_against_a_practice
 
     let burger = item::create(
         &pool,
+        &owner,
         item::NewItem {
             sku: None,
             barcode: None,
@@ -138,7 +141,6 @@ async fn happy_path_computes_recipe_cost_and_simulates_margin_against_a_practice
     .await
     .unwrap();
 
-    let owner = bootstrap_owner(&pool).await;
     seed_fixed_cost_and_params(&pool, &owner).await;
 
     let result = pricing::calculate_and_record(&pool, &burger.id, reference_date())
@@ -171,10 +173,12 @@ async fn happy_path_computes_recipe_cost_and_simulates_margin_against_a_practice
 #[tokio::test]
 async fn item_without_a_practiced_price_yet_gets_no_margin_but_still_a_recommendation() {
     let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap_owner(&pool).await;
     let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
 
     let soda = item::create(
         &pool,
+        &owner,
         item::NewItem {
             sku: None,
             barcode: None,
@@ -204,7 +208,6 @@ async fn item_without_a_practiced_price_yet_gets_no_margin_but_still_a_recommend
     .await
     .unwrap();
 
-    let owner = bootstrap_owner(&pool).await;
     seed_fixed_cost_and_params(&pool, &owner).await;
 
     let result = pricing::calculate_and_record(&pool, &soda.id, reference_date())
@@ -227,10 +230,12 @@ async fn item_without_a_practiced_price_yet_gets_no_margin_but_still_a_recommend
 #[tokio::test]
 async fn manufactured_item_without_a_recipe_fails_clearly() {
     let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap_owner(&pool).await;
     let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
 
     let dish_without_recipe = item::create(
         &pool,
+        &owner,
         item::NewItem {
             sku: None,
             barcode: None,
@@ -245,7 +250,6 @@ async fn manufactured_item_without_a_recipe_fails_clearly() {
     .await
     .unwrap();
 
-    let owner = bootstrap_owner(&pool).await;
     seed_fixed_cost_and_params(&pool, &owner).await;
 
     let result = pricing::calculate_and_record(&pool, &dish_without_recipe.id, reference_date()).await;

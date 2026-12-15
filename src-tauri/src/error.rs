@@ -67,6 +67,8 @@ impl From<DomainError> for AppError {
             | DomainError::WrongItemType { .. }
             | DomainError::UsernameTaken { .. }
             | DomainError::DuplicateValue { .. }
+            | DomainError::FractionalQuantityNotAllowed { .. }
+            | DomainError::ItemInUseByRecipe { .. }
             | DomainError::WeakPassword { .. }
             | DomainError::InvalidArgument { .. }
             | DomainError::BootstrapRequiresEmptyUserTable

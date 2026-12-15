@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use custoreal_domain::auth::{self, AuthenticatedUser, Role};
 use custoreal_domain::models::{item, unit};
 use custoreal_domain::{backup, db, DomainError};
 use rust_decimal_macros::dec;
@@ -16,10 +17,25 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-async fn seed_one_item(pool: &sqlx::SqlitePool, name: &str) {
+async fn bootstrap(pool: &sqlx::SqlitePool) -> AuthenticatedUser {
+    auth::bootstrap_owner(
+        pool,
+        auth::NewUser {
+            username: "dono".to_string(),
+            password: "senha-bem-forte".to_string(),
+            role: Role::Dono,
+        },
+    )
+    .await
+    .unwrap();
+    auth::authenticate(pool, "dono", "senha-bem-forte").await.unwrap()
+}
+
+async fn seed_one_item(pool: &sqlx::SqlitePool, actor: &AuthenticatedUser, name: &str) {
     let unit_id = unit::find_by_code(pool, "UN").await.unwrap().unwrap().id;
     item::create(
         pool,
+        actor,
         item::NewItem {
             sku: None,
             barcode: None,
@@ -49,7 +65,8 @@ async fn backup_round_trips_through_validation_and_contains_the_live_data() {
     let backup_path = dir.join("snapshot.db");
 
     let pool = db::connect(db_path.to_str().unwrap()).await.unwrap();
-    seed_one_item(&pool, "Produto A").await;
+    let owner = bootstrap(&pool).await;
+    seed_one_item(&pool, &owner, "Produto A").await;
 
     backup::create_backup(&pool, &backup_path).await.unwrap();
     backup::validate_backup(&backup_path).await.unwrap();
@@ -108,7 +125,8 @@ async fn scheduled_backup_prunes_down_to_the_retention_count() {
     let backups_dir = dir.join("backups");
 
     let pool = db::connect(db_path.to_str().unwrap()).await.unwrap();
-    seed_one_item(&pool, "Produto A").await;
+    let owner = bootstrap(&pool).await;
+    seed_one_item(&pool, &owner, "Produto A").await;
 
     for _ in 0..5 {
         backup::run_scheduled_backup(&pool, &backups_dir, 2).await.unwrap();
@@ -135,14 +153,16 @@ async fn restore_swaps_content_and_leaves_a_recoverable_safety_copy() {
     let safety_dir = dir.join("pre-restore");
 
     let current_pool = db::connect(current_path.to_str().unwrap()).await.unwrap();
-    seed_one_item(&current_pool, "Conteúdo Atual").await;
+    let current_owner = bootstrap(&current_pool).await;
+    seed_one_item(&current_pool, &current_owner, "Conteúdo Atual").await;
     current_pool.close().await;
 
     // Build the backup file from a separate, differently-seeded database —
     // standing in for "a backup taken before some other change happened".
     let source_for_backup_path = dir.join("source-for-backup.db");
     let source_pool = db::connect(source_for_backup_path.to_str().unwrap()).await.unwrap();
-    seed_one_item(&source_pool, "Conteúdo do Backup").await;
+    let source_owner = bootstrap(&source_pool).await;
+    seed_one_item(&source_pool, &source_owner, "Conteúdo do Backup").await;
     backup::create_backup(&source_pool, &backup_path).await.unwrap();
     source_pool.close().await;
 

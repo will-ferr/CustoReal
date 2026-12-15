@@ -145,8 +145,25 @@ fn classify_unique_violation(
     error.into()
 }
 
-pub async fn create(pool: &SqlitePool, new_item: NewItem) -> DomainResult<Item> {
-    if new_item.name.trim().is_empty() {
+/// Pure check, no I/O: a quantity on a unit that doesn't allow fractions
+/// (e.g. `UN`) must be a whole number — otherwise a min-stock threshold of
+/// 2.5 units, or later a sale of 0.3 units, would be meaningless for
+/// something only ever counted in whole pieces.
+fn validate_quantity_fraction(value: Decimal, unit_code: &str, allows_fraction: bool) -> DomainResult<()> {
+    if !allows_fraction && !value.fract().is_zero() {
+        return Err(DomainError::FractionalQuantityNotAllowed {
+            unit_code: unit_code.to_string(),
+            value,
+        });
+    }
+    Ok(())
+}
+
+pub async fn create(pool: &SqlitePool, actor: &AuthenticatedUser, new_item: NewItem) -> DomainResult<Item> {
+    actor.role().require(Action::ManageCatalog)?;
+
+    let name = new_item.name.trim().to_string();
+    if name.is_empty() {
         return Err(DomainError::RequiredField { field: "name" });
     }
     if new_item.min_stock_qty < Decimal::ZERO {
@@ -155,6 +172,20 @@ pub async fn create(pool: &SqlitePool, new_item: NewItem) -> DomainResult<Item> 
             value: new_item.min_stock_qty,
         });
     }
+
+    // An unknown unit_id would otherwise only surface as a foreign-key
+    // violation from the INSERT below — a raw DomainError::Database, logged
+    // as an unexpected internal failure for what is really just bad input.
+    let unit: Option<(String, bool)> =
+        sqlx::query_as("SELECT code, allows_fraction FROM units_of_measure WHERE id = ?")
+            .bind(new_item.unit_id)
+            .fetch_optional(pool)
+            .await?;
+    let (unit_code, allows_fraction) = unit.ok_or(DomainError::InvalidArgument {
+        field: "unit_id",
+        reason: "unidade não encontrada",
+    })?;
+    validate_quantity_fraction(new_item.min_stock_qty, &unit_code, allows_fraction)?;
 
     let id = Uuid::new_v4().to_string();
 
@@ -169,7 +200,7 @@ pub async fn create(pool: &SqlitePool, new_item: NewItem) -> DomainResult<Item> 
     .bind(&id)
     .bind(&new_item.sku)
     .bind(&new_item.barcode)
-    .bind(&new_item.name)
+    .bind(&name)
     .bind(new_item.item_type.as_str())
     .bind(new_item.unit_id)
     .bind(new_item.track_stock)
@@ -366,8 +397,16 @@ pub struct ItemUpdate {
     pub allow_negative_stock: bool,
 }
 
-pub async fn update_basic_info(pool: &SqlitePool, item_id: &str, update: ItemUpdate) -> DomainResult<()> {
-    if update.name.trim().is_empty() {
+pub async fn update_basic_info(
+    pool: &SqlitePool,
+    actor: &AuthenticatedUser,
+    item_id: &str,
+    update: ItemUpdate,
+) -> DomainResult<()> {
+    actor.role().require(Action::ManageCatalog)?;
+
+    let name = update.name.trim().to_string();
+    if name.is_empty() {
         return Err(DomainError::RequiredField { field: "name" });
     }
     if update.min_stock_qty < Decimal::ZERO {
@@ -377,7 +416,31 @@ pub async fn update_basic_info(pool: &SqlitePool, item_id: &str, update: ItemUpd
         });
     }
 
-    let result = sqlx::query(
+    let mut tx = pool.begin().await?;
+
+    let current: Option<(i64, bool, bool)> = sqlx::query_as(
+        "SELECT unit_id, track_stock, allow_negative_stock FROM items WHERE id = ?",
+    )
+    .bind(item_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (unit_id, old_track_stock, old_allow_negative) =
+        current.ok_or_else(|| DomainError::ItemNotFound {
+            item_id: item_id.to_string(),
+        })?;
+
+    let unit: Option<(String, bool)> =
+        sqlx::query_as("SELECT code, allows_fraction FROM units_of_measure WHERE id = ?")
+            .bind(unit_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let (unit_code, allows_fraction) = unit.ok_or(DomainError::InvalidArgument {
+        field: "unit_id",
+        reason: "unidade não encontrada",
+    })?;
+    validate_quantity_fraction(update.min_stock_qty, &unit_code, allows_fraction)?;
+
+    sqlx::query(
         r#"
         UPDATE items
         SET name = ?, sku = ?, barcode = ?, min_stock_qty = ?,
@@ -385,23 +448,50 @@ pub async fn update_basic_info(pool: &SqlitePool, item_id: &str, update: ItemUpd
         WHERE id = ?
         "#,
     )
-    .bind(&update.name)
+    .bind(&name)
     .bind(&update.sku)
     .bind(&update.barcode)
     .bind(to_text(update.min_stock_qty))
     .bind(update.track_stock)
     .bind(update.allow_negative_stock)
     .bind(item_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| classify_unique_violation(e, update.sku.as_deref(), update.barcode.as_deref()))?;
 
-    if result.rows_affected() == 0 {
-        return Err(DomainError::ItemNotFound {
-            item_id: item_id.to_string(),
-        });
+    // track_stock/allow_negative_stock aren't just descriptive fields —
+    // flipping either switches stock control off (or lets stock go
+    // negative) for this item, which is exactly the kind of consequential
+    // change the audit trail exists for.
+    if update.track_stock != old_track_stock || update.allow_negative_stock != old_allow_negative {
+        let audit_id = Uuid::new_v4().to_string();
+        let old_value = serde_json::json!({
+            "track_stock": old_track_stock,
+            "allow_negative_stock": old_allow_negative,
+        })
+        .to_string();
+        let new_value = serde_json::json!({
+            "track_stock": update.track_stock,
+            "allow_negative_stock": update.allow_negative_stock,
+        })
+        .to_string();
+
+        sqlx::query(
+            r#"
+            INSERT INTO audit_log (id, user_id, action, entity_type, entity_id, old_value_json, new_value_json)
+            VALUES (?, ?, 'item_stock_control_changed', 'item', ?, ?, ?)
+            "#,
+        )
+        .bind(audit_id)
+        .bind(actor.id())
+        .bind(item_id)
+        .bind(old_value)
+        .bind(new_value)
+        .execute(&mut *tx)
+        .await?;
     }
 
+    tx.commit().await?;
     Ok(())
 }
 
@@ -409,11 +499,47 @@ pub async fn update_basic_info(pool: &SqlitePool, item_id: &str, update: ItemUpd
 /// it may already be referenced by stock movements, a recipe, or past
 /// sales, all of which would break or lose history if the row were
 /// actually removed. Reactivating is the same call with `active: true`.
-pub async fn set_active(pool: &SqlitePool, item_id: &str, active: bool) -> DomainResult<()> {
+///
+/// Deactivating an insumo still used by an active recipe is refused rather
+/// than silently allowed: the next sale of whatever dish uses it would
+/// consume stock of an item nobody can see or restock through the
+/// catalog anymore.
+pub async fn set_active(
+    pool: &SqlitePool,
+    actor: &AuthenticatedUser,
+    item_id: &str,
+    active: bool,
+) -> DomainResult<()> {
+    actor.role().require(Action::ManageCatalog)?;
+
+    let mut tx = pool.begin().await?;
+
+    if !active {
+        let used_by: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT r.item_id
+            FROM recipe_components rc
+            JOIN recipes r ON r.id = rc.recipe_id
+            WHERE rc.component_item_id = ? AND r.active = 1
+            LIMIT 1
+            "#,
+        )
+        .bind(item_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(used_by_item_id) = used_by {
+            return Err(DomainError::ItemInUseByRecipe {
+                item_id: item_id.to_string(),
+                used_by_item_id,
+            });
+        }
+    }
+
     let result = sqlx::query("UPDATE items SET active = ? WHERE id = ?")
         .bind(active)
         .bind(item_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
 
     if result.rows_affected() == 0 {
@@ -422,5 +548,21 @@ pub async fn set_active(pool: &SqlitePool, item_id: &str, active: bool) -> Domai
         });
     }
 
+    let audit_id = Uuid::new_v4().to_string();
+    let action_name = if active { "item_reactivated" } else { "item_deactivated" };
+    sqlx::query(
+        r#"
+        INSERT INTO audit_log (id, user_id, action, entity_type, entity_id)
+        VALUES (?, ?, ?, 'item', ?)
+        "#,
+    )
+    .bind(audit_id)
+    .bind(actor.id())
+    .bind(action_name)
+    .bind(item_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
     Ok(())
 }

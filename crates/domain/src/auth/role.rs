@@ -56,6 +56,11 @@ pub enum Action {
     ManageUsers,
     /// Reports that expose cost/margin data, not just sales totals.
     ViewFinancialReports,
+    /// Creating, editing, or deactivating catalog items. Includes flags
+    /// like `track_stock`/`allow_negative_stock` — those don't just
+    /// describe an item, they switch its stock control off, which is as
+    /// consequential as a manual stock adjustment.
+    ManageCatalog,
 }
 
 impl Action {
@@ -67,6 +72,7 @@ impl Action {
             Action::ManageCostsAndPricingParameters => "manage_costs_and_pricing_parameters",
             Action::ManageUsers => "manage_users",
             Action::ViewFinancialReports => "view_financial_reports",
+            Action::ManageCatalog => "manage_catalog",
         }
     }
 }
@@ -113,6 +119,7 @@ mod tests {
             Action::ManageCostsAndPricingParameters,
             Action::ManageUsers,
             Action::ViewFinancialReports,
+            Action::ManageCatalog,
         ] {
             assert!(Role::Dono.allows(action));
         }
@@ -135,6 +142,7 @@ mod tests {
                 Action::ManageCostsAndPricingParameters,
                 Action::ManageUsers,
                 Action::ViewFinancialReports,
+                Action::ManageCatalog,
             ] {
                 assert!(!role.allows(action));
             }
