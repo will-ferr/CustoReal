@@ -1,11 +1,18 @@
+use std::str::FromStr;
+
 use custoreal_domain::auth::AuthenticatedUser;
+use custoreal_domain::models::item::Item;
+use custoreal_domain::models::unit::UnitOfMeasure;
 use rust_decimal::Decimal;
 use serde::Serialize;
+
+use crate::error::{AppError, AppResult};
 
 /// The user-facing identity of a logged-in session — never the password
 /// hash, never anything beyond what the UI needs to render "logged in as
 /// X (role)" and decide which screens/actions to show.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UserDto {
     pub id: String,
     pub username: String,
@@ -32,4 +39,76 @@ impl From<&AuthenticatedUser> for UserDto {
 /// with. All arithmetic stays in Rust.
 pub fn money(value: Decimal) -> String {
     custoreal_domain::money::to_text(value)
+}
+
+/// The inverse of [`money`], for the one place it's needed: a command
+/// receiving a quantity/money field the user typed into a form. A
+/// malformed value here is bad input from this call's own caller, not an
+/// internal problem — mapped straight to `AppError::Validation` rather than
+/// going through `DomainError::InvalidDecimal` (which, in every other
+/// context that error means "a row in our own database is corrupted," and
+/// is treated as `Internal` accordingly).
+pub fn parse_money(field_label: &str, raw: &str) -> AppResult<Decimal> {
+    Decimal::from_str(raw.trim())
+        .map_err(|_| AppError::Validation(format!("{field_label} inválido: '{raw}'")))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitDto {
+    pub id: i64,
+    pub code: String,
+    pub description: String,
+    pub allows_fraction: bool,
+}
+
+impl From<&UnitOfMeasure> for UnitDto {
+    fn from(unit: &UnitOfMeasure) -> Self {
+        UnitDto {
+            id: unit.id,
+            code: unit.code.clone(),
+            description: unit.description.clone(),
+            allows_fraction: unit.allows_fraction,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemDto {
+    pub id: String,
+    pub sku: Option<String>,
+    pub barcode: Option<String>,
+    pub name: String,
+    pub item_type: String,
+    pub unit_id: i64,
+    pub track_stock: bool,
+    pub allow_negative_stock: bool,
+    pub min_stock_qty: String,
+    pub current_stock_qty: String,
+    pub average_cost: String,
+    pub last_purchase_cost: String,
+    pub sale_price: String,
+    pub active: bool,
+}
+
+impl From<&Item> for ItemDto {
+    fn from(item: &Item) -> Self {
+        ItemDto {
+            id: item.id.clone(),
+            sku: item.sku.clone(),
+            barcode: item.barcode.clone(),
+            name: item.name.clone(),
+            item_type: item.item_type.as_str().to_string(),
+            unit_id: item.unit_id,
+            track_stock: item.track_stock,
+            allow_negative_stock: item.allow_negative_stock,
+            min_stock_qty: money(item.min_stock_qty),
+            current_stock_qty: money(item.current_stock_qty),
+            average_cost: money(item.average_cost),
+            last_purchase_cost: money(item.last_purchase_cost),
+            sale_price: money(item.sale_price),
+            active: item.active,
+        }
+    }
 }

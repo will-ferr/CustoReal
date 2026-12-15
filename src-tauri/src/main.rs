@@ -134,6 +134,11 @@ fn main() {
             commands::auth::bootstrap_owner,
             commands::auth::needs_bootstrap,
             commands::auth::create_user,
+            commands::items::list_units,
+            commands::items::list_items,
+            commands::items::create_item,
+            commands::items::update_item,
+            commands::items::set_item_active,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the CustoReal application");
