@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use custoreal_domain::auth;
 use tauri::State;
 
 use crate::dto::UserDto;
-use crate::error::{require_session, touch_session, AppError, AppResult};
+use crate::error::{peek_session, require_session, AppError, AppResult};
 use crate::state::{AppState, LoginFailures, SessionEntry};
 
 /// After this many consecutive failed attempts for a given username, that
@@ -15,26 +16,53 @@ use crate::state::{AppState, LoginFailures, SessionEntry};
 const MAX_CONSECUTIVE_FAILURES: u32 = 5;
 const LOCKOUT_DURATION: Duration = Duration::from_secs(30);
 
+/// How long a failure record survives with no further attempts against
+/// that username before `login` sweeps it out — without this, a script
+/// trying a stream of usernames that never existed would grow
+/// `AppState::login_failures` forever.
+const FAILURE_RECORD_TTL: Duration = Duration::from_secs(10 * 60);
+
 fn login_key(username: &str) -> String {
     username.trim().to_lowercase()
+}
+
+fn prune_stale_failures(failures: &mut HashMap<String, LoginFailures>) {
+    let now = Instant::now();
+    failures.retain(|_, record| {
+        record.locked_until.is_some_and(|locked_until| locked_until > now)
+            || now.duration_since(record.last_attempt) < FAILURE_RECORD_TTL
+    });
 }
 
 /// Verifies the given credentials and, on success, stores the resulting
 /// `AuthenticatedUser` in backend-held session state — never in anything
 /// the frontend could later hand back to another command instead of
 /// re-authenticating.
+///
+/// The whole body runs under `state.login_gate`, serializing every login
+/// attempt: the check-then-authenticate-then-increment sequence below isn't
+/// otherwise atomic, so N concurrent attempts could each read the same
+/// failure count before any of them wrote it back, collectively sailing
+/// past the limit. Login is rare enough that this costs nothing in
+/// practice.
 #[tauri::command]
 pub async fn login(state: State<'_, AppState>, username: String, password: String) -> AppResult<UserDto> {
+    let _gate = state.login_gate.lock().await;
     let key = login_key(&username);
 
-    if let Some(record) = state.login_failures.lock().await.get(&key) {
-        if let Some(locked_until) = record.locked_until {
-            let now = Instant::now();
-            if now < locked_until {
-                let remaining = (locked_until - now).as_secs() + 1;
-                return Err(AppError::Validation(format!(
-                    "Muitas tentativas. Aguarde {remaining}s antes de tentar novamente."
-                )));
+    {
+        let mut failures = state.login_failures.lock().await;
+        prune_stale_failures(&mut failures);
+
+        if let Some(record) = failures.get(&key) {
+            if let Some(locked_until) = record.locked_until {
+                let now = Instant::now();
+                if now < locked_until {
+                    let remaining = (locked_until - now).as_secs() + 1;
+                    return Err(AppError::Validation(format!(
+                        "Muitas tentativas. Aguarde {remaining}s antes de tentar novamente."
+                    )));
+                }
             }
         }
     }
@@ -52,13 +80,16 @@ pub async fn login(state: State<'_, AppState>, username: String, password: Strin
         }
         Err(err) => {
             let mut failures = state.login_failures.lock().await;
+            let now = Instant::now();
             let record = failures.entry(key).or_insert(LoginFailures {
                 count: 0,
                 locked_until: None,
+                last_attempt: now,
             });
             record.count += 1;
+            record.last_attempt = now;
             if record.count >= MAX_CONSECUTIVE_FAILURES {
-                record.locked_until = Some(Instant::now() + LOCKOUT_DURATION);
+                record.locked_until = Some(now + LOCKOUT_DURATION);
                 record.count = 0;
             }
             Err(err.into())
@@ -72,16 +103,15 @@ pub async fn logout(state: State<'_, AppState>) -> AppResult<()> {
     Ok(())
 }
 
-/// Lets the frontend ask "who, if anyone, is currently logged in?" on
-/// startup — there is no other way for it to know, since the session lives
-/// entirely in backend state and nothing about it is persisted to local
-/// storage or any other frontend-controlled location. Also subject to the
-/// same idle timeout as every other session read: an old, abandoned
-/// session reported here as "still logged in" would be exactly the
-/// shared-till handoff problem the timeout exists to prevent.
+/// Lets the frontend ask "who, if anyone, is currently logged in?" — on
+/// startup, and from a periodic poll that notices an idle-timed-out session
+/// and bounces back to the login screen. Uses `peek_session`, not
+/// `touch_session`: a status check must not itself count as the activity
+/// that keeps a session alive, or the idle timeout would never be
+/// reachable while the window is simply left open and polling.
 #[tauri::command]
 pub async fn current_user(state: State<'_, AppState>) -> AppResult<Option<UserDto>> {
-    Ok(touch_session(&state).await.as_ref().map(UserDto::from))
+    Ok(peek_session(&state).await.as_ref().map(UserDto::from))
 }
 
 /// Used only by the first-run screen: succeeds exactly once, when the

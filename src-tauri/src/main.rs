@@ -6,78 +6,123 @@ mod error;
 mod state;
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use tauri::Manager;
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_log::RotationStrategy;
 use tokio::sync::Mutex;
 
 use state::AppState;
 
+/// Must match tauri.conf.json's `"identifier"` field exactly — duplicated
+/// by hand because `resolve_app_data_dir` runs before any `tauri::App`
+/// exists to resolve this the normal way (via `app.path().app_data_dir()`).
+const APP_IDENTIFIER: &str = "com.custoreal.app";
+
+/// Mirrors tauri's own `PathResolver::app_data_dir` (`dirs::data_dir()`
+/// joined with the app identifier) without needing a `tauri::App` to ask.
+/// See `main`'s doc comment for why the database has to be opened before
+/// one exists.
+fn resolve_app_data_dir() -> PathBuf {
+    dirs::data_dir()
+        .expect("could not resolve the OS data directory")
+        .join(APP_IDENTIFIER)
+}
+
+/// Best-effort, hand-written record of a startup failure. tauri-plugin-log
+/// isn't running yet at the point this is called (it's registered on the
+/// `Builder` we never get to build in that case) — this plain file is the
+/// only trace of the failure that survives the process exiting.
+fn write_startup_error_log(app_data_dir: &Path, message: &str) {
+    let log_path = app_data_dir.join("custoreal-startup-error.log");
+    let line = format!("[{}] {}\n", chrono::Utc::now().to_rfc3339(), message);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// Shows a blocking native error dialog with no dependency on Tauri's own
+/// event loop — unlike going through tauri-plugin-dialog, which needs
+/// `Builder::run` to have actually started pumping events. Everything in
+/// `main` before `tauri::Builder::default()` runs has no such event loop
+/// yet, which is exactly the situation a database-open failure happens in.
+fn show_fatal_dialog(message: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Erro ao iniciar o CustoReal")
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
+fn fail_startup(app_data_dir: &Path, log_message: &str, dialog_message: &str) -> ! {
+    write_startup_error_log(app_data_dir, log_message);
+    show_fatal_dialog(dialog_message);
+    std::process::exit(1);
+}
+
 fn main() {
+    // The database is opened here, before `tauri::Builder::default()` is
+    // even constructed, rather than inside `.setup(...)`. An earlier
+    // version connected inside `setup` and, on failure, spawned a thread to
+    // show an error dialog before returning `Err` from the hook — but a
+    // `setup` error makes `Builder::run` itself fail, which panics this
+    // thread (via the `.expect(...)` at the bottom of this function) before
+    // the event loop the dialog thread's `blocking_show()` needed had even
+    // started. The app just closed in silence, exactly what this exists to
+    // prevent. Opening the database first and using `rfd` directly (which
+    // doesn't need any event loop, Tauri's or otherwise) sidesteps the
+    // ordering problem entirely: fail here, and no Tauri machinery — no
+    // window, no run loop, no panic racing a dialog thread — has started.
+    let app_data_dir = resolve_app_data_dir();
+    if let Err(err) = std::fs::create_dir_all(&app_data_dir) {
+        fail_startup(
+            &app_data_dir,
+            &format!("could not create app data dir {}: {err}", app_data_dir.display()),
+            &format!("Não foi possível criar a pasta de dados do aplicativo.\n\nDetalhes técnicos: {err}"),
+        );
+    }
+
+    let db_path = app_data_dir.join("custoreal.db");
+    let db_path_str = db_path
+        .to_str()
+        .unwrap_or_else(|| fail_startup(
+            &app_data_dir,
+            "app data directory path is not valid UTF-8",
+            "O caminho da pasta de dados do aplicativo contém caracteres inválidos.",
+        ))
+        .to_string();
+
+    let pool = match tauri::async_runtime::block_on(custoreal_domain::db::connect(&db_path_str)) {
+        Ok(pool) => pool,
+        Err(err) => fail_startup(
+            &app_data_dir,
+            &format!("failed to open or migrate the database at {db_path_str}: {err}"),
+            &format!(
+                "Não foi possível abrir o banco de dados do CustoReal.\n\nDetalhes técnicos: {err}\n\nO aplicativo será fechado."
+            ),
+        ),
+    };
+
     tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
+                // Defaults are KeepOne at 40KB — gone in the first few
+                // minutes of normal use, right when someone would want to
+                // send a log file to whoever's helping them days later.
+                .max_file_size(5_000_000)
+                .rotation_strategy(RotationStrategy::KeepSome(5))
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .expect("could not resolve the app data directory");
-            std::fs::create_dir_all(&app_data_dir)
-                .expect("could not create the app data directory");
-
-            let db_path = app_data_dir.join("custoreal.db");
-            let db_path_str = db_path
-                .to_str()
-                .expect("app data directory path must be valid UTF-8")
-                .to_string();
-
-            // The database must be ready before any command can run, so
-            // this blocks startup rather than connecting lazily on first
-            // use — a window that opens before the DB is ready would just
-            // have every initial command fail instead.
-            let pool = match tauri::async_runtime::block_on(custoreal_domain::db::connect(&db_path_str))
-            {
-                Ok(pool) => pool,
-                Err(err) => {
-                    // In a release build there's no console and nobody is
-                    // watching this process's stdout — a failure here must
-                    // reach the person in front of the computer some other
-                    // way, and leave a trail for whoever they ask for help.
-                    log::error!("failed to open or migrate the database at {db_path_str}: {err}");
-
-                    // blocking_show() must not run on this thread (the docs
-                    // for tauri-plugin-dialog call this out explicitly: it
-                    // can deadlock/freeze the app) — spawn a dedicated OS
-                    // thread for it, exactly as tauri-plugin-dialog's own
-                    // docs show, and let that thread end the process once
-                    // the user has acknowledged the message.
-                    let handle = app.handle().clone();
-                    std::thread::spawn(move || {
-                        handle
-                            .dialog()
-                            .message(
-                                "Não foi possível abrir o banco de dados do CustoReal.\n\n\
-                                 Detalhes técnicos foram registrados no arquivo de log do aplicativo.\n\n\
-                                 O aplicativo será fechado.",
-                            )
-                            .kind(MessageDialogKind::Error)
-                            .title("Erro ao iniciar o CustoReal")
-                            .blocking_show();
-                        std::process::exit(1);
-                    });
-
-                    return Err("failed to open or migrate the database".into());
-                }
-            };
-
+        .setup(move |app| {
             app.manage(AppState {
                 pool,
                 db_path,
                 session: Mutex::new(None),
+                login_gate: Mutex::new(()),
                 login_failures: Mutex::new(HashMap::new()),
             });
 

@@ -97,15 +97,36 @@ pub type AppResult<T> = Result<T, AppError>;
 
 /// Returns the current session's user, if any — refreshing its activity
 /// timestamp on the way out — or clears and returns `None` if it's been
-/// idle past [`SESSION_IDLE_TIMEOUT`]. Called by every command that reads
-/// or depends on "who is logged in", including read-only ones
-/// (`current_user`): any interaction with the app counts as activity, not
-/// just state-changing commands.
+/// idle past [`SESSION_IDLE_TIMEOUT`]. Called by every command that
+/// represents an actual action/use of the app — counting as "activity" is
+/// exactly the point. [`peek_session`] is the variant for a check that must
+/// *not* count, like the frontend's periodic "is my session still alive?"
+/// poll.
 pub async fn touch_session(state: &State<'_, AppState>) -> Option<AuthenticatedUser> {
     let mut guard = state.session.lock().await;
     match guard.as_mut() {
         Some(entry) if entry.last_activity.elapsed() < SESSION_IDLE_TIMEOUT => {
             entry.last_activity = Instant::now();
+            Some(entry.user.clone())
+        }
+        Some(_) => {
+            *guard = None;
+            None
+        }
+        None => None,
+    }
+}
+
+/// Same expiry check as [`touch_session`], but never refreshes
+/// `last_activity`. If this did touch the session, a frontend timer
+/// polling it every N seconds to notice an expired session would itself
+/// keep that session alive forever — the timeout would never actually be
+/// reachable while the window stays open, which defeats the point of
+/// having one.
+pub async fn peek_session(state: &State<'_, AppState>) -> Option<AuthenticatedUser> {
+    let mut guard = state.session.lock().await;
+    match guard.as_ref() {
+        Some(entry) if entry.last_activity.elapsed() < SESSION_IDLE_TIMEOUT => {
             Some(entry.user.clone())
         }
         Some(_) => {

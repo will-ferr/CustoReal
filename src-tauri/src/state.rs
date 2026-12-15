@@ -17,10 +17,13 @@ pub struct SessionEntry {
 /// rate limit. Keyed by the same normalized (trimmed+lowercased) username
 /// `authenticate` itself matches on. Deliberately in-memory only — it resets
 /// on every app restart, which is fine for a brute-force *slowdown*, not a
-/// durable lockout record.
+/// durable lockout record. `last_attempt` is what lets stale entries (e.g.
+/// from a script trying random usernames that never existed) be swept out
+/// instead of growing this map forever — see `prune_stale_failures`.
 pub struct LoginFailures {
     pub count: u32,
     pub locked_until: Option<Instant>,
+    pub last_attempt: Instant,
 }
 
 /// Shared application state. `session` is the only place the identity of
@@ -31,5 +34,12 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub db_path: PathBuf,
     pub session: Mutex<Option<SessionEntry>>,
+    /// Held for the whole body of `login`, serializing every login attempt
+    /// process-wide. The check-then-authenticate-then-increment sequence
+    /// isn't otherwise atomic, so concurrent attempts could each see the
+    /// failure count before any of them increments it and collectively
+    /// exceed the limit. Login is rare enough (one person, occasionally)
+    /// that serializing it costs nothing real.
+    pub login_gate: Mutex<()>,
     pub login_failures: Mutex<HashMap<String, LoginFailures>>,
 }
