@@ -35,11 +35,12 @@ pub async fn connect(database_path: &str) -> DomainResult<SqlitePool> {
     Ok(pool)
 }
 
-/// Opens a throwaway, fully-migrated in-memory database. Intended for tests
-/// (unit tests inside this crate and the integration tests under `tests/`,
-/// which compile as a separate crate and so need this to be `pub`) — not
-/// meant for application use, where `connect` with a real file path is what
-/// persists data across restarts.
+/// Opens a throwaway, fully-migrated in-memory database. Gated behind the
+/// `test-utils` feature (enabled for this crate's own test builds, and for
+/// the integration tests under `tests/` via the self-referential
+/// dev-dependency in Cargo.toml) so it never ships as part of the public
+/// API an application/Tauri build links against.
+#[cfg(feature = "test-utils")]
 pub async fn connect_in_memory() -> DomainResult<SqlitePool> {
     // A *named* shared-cache in-memory database (`file:<name>?mode=memory&
     // cache=shared`) keeps a single logical database visible across every

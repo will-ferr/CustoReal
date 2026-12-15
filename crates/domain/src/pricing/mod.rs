@@ -17,14 +17,36 @@ pub struct RecommendedPriceResult {
     pub fixed_cost_allocated: Decimal,
     pub recommended_price: Decimal,
     pub practiced_price: Decimal,
-    pub real_margin_percent: Decimal,
+    /// `None` when the item has no practiced price yet — `items.sale_price`
+    /// defaults to `0`, which is not a real price to simulate a margin
+    /// against, so the recommendation is still computed but nothing is
+    /// compared to it.
+    pub real_margin_percent: Option<Decimal>,
+    /// Non-fatal issues worth surfacing alongside the numbers — e.g. a cost
+    /// of zero because the item (or one of its recipe's ingredients) has
+    /// never actually been purchased yet, which silently understates the
+    /// recommended price rather than erroring out.
+    pub warnings: Vec<String>,
 }
 
-/// Computes the direct unit cost of `item_id`: its own average purchase
-/// cost for `insumo`/`revenda` items, or the recipe-derived cost for a
-/// `fabricado` item (each ingredient's current average cost, run through
-/// [`engine::recipe_direct_unit_cost`]).
-async fn direct_unit_cost(pool: &SqlitePool, target: &item::Item) -> DomainResult<Decimal> {
+struct ComponentCostDetail {
+    component_item_id: String,
+    quantity: Decimal,
+    loss_percent: Decimal,
+    unit_cost: Decimal,
+}
+
+/// Direct unit cost plus everything about *how* it was derived — which
+/// recipe (if any) and which component costs were used — so the caller can
+/// write a snapshot that actually explains the number later.
+struct CostingDetail {
+    direct_unit_cost: Decimal,
+    recipe_id: Option<String>,
+    component_costs: Vec<ComponentCostDetail>,
+    warnings: Vec<String>,
+}
+
+async fn cost_target_item(pool: &SqlitePool, target: &item::Item) -> DomainResult<CostingDetail> {
     match target.item_type {
         ItemType::Fabricado => {
             let recipe = recipe::find_by_item_id(pool, &target.id)
@@ -34,23 +56,61 @@ async fn direct_unit_cost(pool: &SqlitePool, target: &item::Item) -> DomainResul
                 })?;
             recipe.ensure_valid_yield()?;
 
+            let mut engine_components = Vec::with_capacity(recipe.components.len());
             let mut component_costs = Vec::with_capacity(recipe.components.len());
+            let mut warnings = Vec::new();
+
             for component in &recipe.components {
                 let component_item = item::find_by_id(pool, &component.component_item_id)
                     .await?
                     .ok_or_else(|| DomainError::ItemNotFound {
                         item_id: component.component_item_id.clone(),
                     })?;
-                component_costs.push(RecipeComponentCost {
+
+                if component_item.average_cost.is_zero() {
+                    warnings.push(format!(
+                        "insumo '{}' nunca foi comprado (custo médio zero) — o custo da receita está subestimado",
+                        component_item.name
+                    ));
+                }
+
+                engine_components.push(RecipeComponentCost {
+                    quantity: component.quantity,
+                    loss_percent: component.loss_percent,
+                    unit_cost: component_item.average_cost,
+                });
+                component_costs.push(ComponentCostDetail {
+                    component_item_id: component.component_item_id.clone(),
                     quantity: component.quantity,
                     loss_percent: component.loss_percent,
                     unit_cost: component_item.average_cost,
                 });
             }
 
-            engine::recipe_direct_unit_cost(recipe.yield_qty, &component_costs)
+            let direct_unit_cost = engine::recipe_direct_unit_cost(recipe.yield_qty, &engine_components)?;
+
+            Ok(CostingDetail {
+                direct_unit_cost,
+                recipe_id: Some(recipe.id),
+                component_costs,
+                warnings,
+            })
         }
-        ItemType::Insumo | ItemType::Revenda => Ok(target.average_cost),
+        ItemType::Insumo | ItemType::Revenda => {
+            let mut warnings = Vec::new();
+            if target.average_cost.is_zero() {
+                warnings.push(format!(
+                    "item '{}' nunca foi comprado (custo médio zero) — o preço recomendado está subestimado",
+                    target.name
+                ));
+            }
+            Ok(CostingDetail {
+                direct_unit_cost: target.average_cost,
+                recipe_id: None,
+                component_costs: Vec::new(),
+                warnings,
+            })
+        }
     }
 }
 
@@ -58,6 +118,15 @@ async fn direct_unit_cost(pool: &SqlitePool, target: &item::Item) -> DomainResul
 /// and pricing parameters are currently active, persists the calculation to
 /// `price_calculations` for audit/history, and returns the breakdown along
 /// with how the currently practiced price compares.
+///
+/// Note on consistency: the reads below (parameters, fixed costs, item,
+/// recipe, component costs) are not wrapped in a single transaction, so a
+/// concurrent purchase could in principle change an average cost mid-
+/// calculation. For a single-desktop, single-writer-at-a-time SQLite setup,
+/// recording a merely-informational calculation (not a financial
+/// transaction) with a cost that is a few milliseconds stale is an
+/// acceptable Phase 1 trade-off against the complexity of threading a
+/// shared transaction through every model-layer read function.
 pub async fn calculate_and_record(
     pool: &SqlitePool,
     item_id: &str,
@@ -79,10 +148,10 @@ pub async fn calculate_and_record(
         None => Decimal::ZERO,
     };
 
-    let cost = direct_unit_cost(pool, &target_item).await?;
+    let costing = cost_target_item(pool, &target_item).await?;
 
     let inputs = PriceInputs {
-        direct_unit_cost: cost,
+        direct_unit_cost: costing.direct_unit_cost,
         fixed_cost_allocated,
         loss_percent: params.default_loss_percent,
         tax_percent: params.tax_percent,
@@ -92,17 +161,50 @@ pub async fn calculate_and_record(
 
     let breakdown = engine::recommended_price(&inputs)?;
 
-    let margin_simulation = engine::simulate_margin(
-        target_item.sale_price,
-        cost,
-        params.default_loss_percent,
-        fixed_cost_allocated,
-        params.tax_percent,
-        payment_fee_percent,
-    )?;
+    let real_margin_percent = if target_item.sale_price > Decimal::ZERO {
+        let simulation = engine::simulate_margin(
+            target_item.sale_price,
+            costing.direct_unit_cost,
+            params.default_loss_percent,
+            fixed_cost_allocated,
+            params.tax_percent,
+            payment_fee_percent,
+        )?;
+        Some(simulation.real_margin_percent)
+    } else {
+        None
+    };
 
-    persist_calculation(pool, item_id, &inputs, &breakdown, target_item.sale_price, margin_simulation.real_margin_percent)
-        .await?;
+    let params_snapshot = serde_json::json!({
+        "pricing_parameters_id": params.id,
+        "reference_date": reference_date.format("%Y-%m-%d").to_string(),
+        "estimated_monthly_sales_qty": to_text(params.estimated_monthly_sales_qty),
+        "total_fixed_costs": to_text(total_fixed_costs),
+        "payment_method_id": params.default_payment_method_id,
+        "payment_fee_percent": to_text(payment_fee_percent),
+        "loss_percent": to_text(params.default_loss_percent),
+        "tax_percent": to_text(params.tax_percent),
+        "target_margin_percent": to_text(params.target_margin_percent),
+        "recipe_id": costing.recipe_id,
+        "recipe_components": costing.component_costs.iter().map(|c| serde_json::json!({
+            "component_item_id": c.component_item_id,
+            "quantity": to_text(c.quantity),
+            "loss_percent": to_text(c.loss_percent),
+            "unit_cost": to_text(c.unit_cost),
+        })).collect::<Vec<_>>(),
+    })
+    .to_string();
+
+    persist_calculation(
+        pool,
+        item_id,
+        &breakdown,
+        &inputs,
+        target_item.sale_price,
+        real_margin_percent,
+        params_snapshot,
+    )
+    .await?;
 
     Ok(RecommendedPriceResult {
         direct_unit_cost: breakdown.direct_unit_cost,
@@ -110,26 +212,22 @@ pub async fn calculate_and_record(
         fixed_cost_allocated: breakdown.fixed_cost_allocated,
         recommended_price: breakdown.recommended_price,
         practiced_price: target_item.sale_price,
-        real_margin_percent: margin_simulation.real_margin_percent,
+        real_margin_percent,
+        warnings: costing.warnings,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn persist_calculation(
     pool: &SqlitePool,
     item_id: &str,
-    inputs: &PriceInputs,
     breakdown: &engine::PriceBreakdown,
+    inputs: &PriceInputs,
     practiced_price: Decimal,
-    real_margin_percent: Decimal,
+    real_margin_percent: Option<Decimal>,
+    params_snapshot_json: String,
 ) -> DomainResult<()> {
     let id = Uuid::new_v4().to_string();
-    let params_snapshot = serde_json::json!({
-        "loss_percent": to_text(inputs.loss_percent),
-        "tax_percent": to_text(inputs.tax_percent),
-        "payment_fee_percent": to_text(inputs.payment_fee_percent),
-        "target_margin_percent": to_text(inputs.target_margin_percent),
-    })
-    .to_string();
 
     sqlx::query(
         r#"
@@ -150,8 +248,8 @@ async fn persist_calculation(
     .bind(to_text(inputs.target_margin_percent))
     .bind(to_text(breakdown.recommended_price))
     .bind(to_text(practiced_price))
-    .bind(to_text(real_margin_percent))
-    .bind(params_snapshot)
+    .bind(real_margin_percent.map(to_text))
+    .bind(params_snapshot_json)
     .execute(pool)
     .await?;
 

@@ -186,7 +186,10 @@ CREATE TABLE price_calculations (
     target_margin_percent  TEXT NOT NULL,
     recommended_price      TEXT NOT NULL,
     practiced_price        TEXT NOT NULL,
-    real_margin_percent    TEXT NOT NULL,
+    -- NULL when the item has no practiced price yet (sale_price defaults to
+    -- '0', which is not a real price to simulate a margin against) — the
+    -- recommended price is still computed and recorded in that case.
+    real_margin_percent    TEXT,
     params_snapshot_json   TEXT NOT NULL
 );
 
