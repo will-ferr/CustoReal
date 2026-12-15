@@ -36,6 +36,15 @@ impl AuthenticatedUser {
         &self.username
     }
 
+    /// The role this user held *at login*. A long-lived desktop session
+    /// doesn't re-check this against the database on every action — if the
+    /// owner deactivates this account or changes its role while it's still
+    /// logged in, that session keeps acting under the old role until it
+    /// authenticates again. Acceptable for a single-desktop app with no
+    /// remote sessions to revoke out from under someone; a future
+    /// multi-terminal build should reconsider this for the handful of
+    /// actions where it'd matter (override_price, adjust_inventory,
+    /// create_user).
     pub fn role(&self) -> Role {
         self.role
     }
@@ -99,19 +108,44 @@ pub async fn create_user(
 /// the `users` table to still be empty, and the new account to be a Dono
 /// (the only role that could have created itself in the normal flow).
 /// Fails for every call after the first.
+///
+/// The emptiness check and the insert happen as one statement
+/// (`INSERT ... SELECT ... WHERE NOT EXISTS`), not a separate `SELECT
+/// COUNT(*)` followed by an `INSERT` — two callers racing to bootstrap at
+/// the same time (e.g. a double-clicked "first run" button) would otherwise
+/// both pass the count check before either had inserted anything, and both
+/// would succeed in creating a Dono.
 pub async fn bootstrap_owner(pool: &SqlitePool, new_owner: NewUser) -> DomainResult<String> {
     if new_owner.role != Role::Dono {
         return Err(DomainError::BootstrapRequiresOwnerRole);
     }
 
-    let existing_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
-        .fetch_one(pool)
-        .await?;
-    if existing_count > 0 {
+    let username = normalize_username(&new_owner.username);
+    if username.is_empty() {
+        return Err(DomainError::RequiredField { field: "username" });
+    }
+
+    let password_hash = password::hash(&new_owner.password)?;
+    let id = Uuid::new_v4().to_string();
+
+    let result = sqlx::query(
+        r#"
+        INSERT INTO users (id, username, password_hash, role)
+        SELECT ?, ?, ?, 'dono'
+        WHERE NOT EXISTS (SELECT 1 FROM users)
+        "#,
+    )
+    .bind(&id)
+    .bind(&username)
+    .bind(&password_hash)
+    .execute(pool)
+    .await?;
+
+    if result.rows_affected() == 0 {
         return Err(DomainError::BootstrapRequiresEmptyUserTable);
     }
 
-    insert_user(pool, new_owner).await
+    Ok(id)
 }
 
 /// Verifies credentials against an active account. Deliberately returns
@@ -194,6 +228,41 @@ mod tests {
         let authenticated = authenticate(&pool, "gerente1", "senha-bem-forte").await.unwrap();
         assert_eq!(authenticated.username(), "gerente1");
         assert_eq!(authenticated.role(), Role::Gerente);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_bootstrap_attempts_create_exactly_one_owner() {
+        let pool = db::connect_in_memory().await.unwrap();
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let pool = pool.clone();
+            handles.push(tokio::spawn(async move {
+                bootstrap_owner(
+                    &pool,
+                    NewUser {
+                        username: format!("dono-attempt-{i}"),
+                        password: "senha-bem-forte".to_string(),
+                        role: Role::Dono,
+                    },
+                )
+                .await
+            }));
+        }
+
+        let mut successes = 0;
+        for handle in handles {
+            if handle.await.unwrap().is_ok() {
+                successes += 1;
+            }
+        }
+        assert_eq!(successes, 1, "exactly one concurrent bootstrap attempt may succeed");
+
+        let user_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(user_count, 1);
     }
 
     #[tokio::test]
