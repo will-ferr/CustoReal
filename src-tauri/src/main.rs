@@ -116,7 +116,6 @@ fn main() {
                 .rotation_strategy(RotationStrategy::KeepSome(5))
                 .build(),
         )
-        .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             app.manage(AppState {
                 pool,

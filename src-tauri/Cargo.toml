@@ -9,7 +9,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2" }
 tauri-plugin-log = "2"
-tauri-plugin-dialog = "2"
 log = "0.4"
 dirs = "7"
 rfd = "0.18"
