@@ -169,3 +169,37 @@ async fn restore_fails_clearly_when_the_backup_file_does_not_exist() {
     assert!(matches!(result, Err(DomainError::InvalidBackupFile { .. })));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn scheduled_backup_rejects_a_keep_last_of_zero() {
+    let dir = temp_dir("keep-last-zero");
+    let db_path = dir.join("custoreal.db");
+    let backups_dir = dir.join("backups");
+
+    let pool = db::connect(db_path.to_str().unwrap()).await.unwrap();
+
+    let result = backup::run_scheduled_backup(&pool, &backups_dir, 0).await;
+    assert!(matches!(result, Err(DomainError::InvalidArgument { .. })));
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn validate_rejects_a_backup_from_a_newer_schema_version_than_this_binary_knows() {
+    let dir = temp_dir("validate-future-version");
+    let db_path = dir.join("custoreal.db");
+
+    let pool = db::connect(db_path.to_str().unwrap()).await.unwrap();
+    // Simulate a backup produced by a future build that ran a migration
+    // this binary has never heard of.
+    sqlx::query("INSERT INTO _sqlx_migrations (version, description, installed_on, success, checksum, execution_time) VALUES (999999, 'future migration', datetime('now'), 1, x'00', 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let result = backup::validate_backup(&db_path).await;
+    assert!(matches!(result, Err(DomainError::InvalidBackupFile { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
+}
