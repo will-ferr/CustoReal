@@ -2,10 +2,15 @@
 //! SQLite database — these exercise the actual `BEGIN IMMEDIATE`
 //! transaction behavior that unit tests on pure functions can't.
 
+use chrono::NaiveDate;
 use custoreal_domain::auth::{self, AuthenticatedUser, Role};
 use custoreal_domain::models::{item, recipe, unit};
 use custoreal_domain::{db, stock};
 use rust_decimal_macros::dec;
+
+fn reference_date() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()
+}
 
 async fn bootstrap(pool: &sqlx::SqlitePool) -> AuthenticatedUser {
     auth::bootstrap_owner(
@@ -61,6 +66,7 @@ async fn receive(pool: &sqlx::SqlitePool, item_id: &str, quantity: rust_decimal:
             created_by: None,
             note: None,
         },
+        reference_date(),
     )
     .await
     .unwrap();
@@ -282,4 +288,162 @@ async fn failed_recipe_consumption_rolls_back_every_component_decrement() {
         dec!(100),
         "the whole sale must roll back, not just the component that failed"
     );
+}
+
+#[tokio::test]
+async fn receive_purchase_rejects_a_fractional_quantity_on_a_whole_units_only_item() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
+    let item = create_item(&pool, &owner, "Lata", item::ItemType::Revenda, un, true, false).await;
+
+    let result = stock::receive_purchase(
+        &pool,
+        stock::PurchaseEntryRequest {
+            item_id: item.id.clone(),
+            quantity: dec!(2.5),
+            unit_cost: dec!(1),
+            lot_code: None,
+            expiry_date: None,
+            created_by: None,
+            note: None,
+        },
+        reference_date(),
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(custoreal_domain::DomainError::FractionalQuantityNotAllowed { .. })
+    ));
+    let after = item::find_by_id(&pool, &item.id).await.unwrap().unwrap();
+    assert_eq!(after.current_stock_qty, dec!(0), "a rejected entry must not be recorded");
+}
+
+#[tokio::test]
+async fn receive_purchase_rejects_a_lot_that_already_expired() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
+    let item = create_item(&pool, &owner, "Iogurte", item::ItemType::Revenda, un, true, false).await;
+
+    let result = stock::receive_purchase(
+        &pool,
+        stock::PurchaseEntryRequest {
+            item_id: item.id.clone(),
+            quantity: dec!(10),
+            unit_cost: dec!(1),
+            lot_code: Some("L1".to_string()),
+            expiry_date: Some(reference_date().pred_opt().unwrap()),
+            created_by: None,
+            note: None,
+        },
+        reference_date(),
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(custoreal_domain::DomainError::InvalidArgument { field: "expiry_date", .. })
+    ));
+}
+
+#[tokio::test]
+async fn sell_item_rejects_a_fractional_quantity_on_a_whole_units_only_item() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
+    let item = create_item(&pool, &owner, "Lata", item::ItemType::Revenda, un, true, false).await;
+    receive(&pool, &item.id, dec!(10), dec!(1)).await;
+
+    let result = stock::sell_item(
+        &pool,
+        stock::SaleRequest {
+            item_id: item.id.clone(),
+            quantity: dec!(1.5),
+            reference_type: "sale_order".to_string(),
+            reference_id: "order-1".to_string(),
+            created_by: None,
+        },
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(custoreal_domain::DomainError::FractionalQuantityNotAllowed { .. })
+    ));
+    let after = item::find_by_id(&pool, &item.id).await.unwrap().unwrap();
+    assert_eq!(after.current_stock_qty, dec!(10));
+}
+
+#[tokio::test]
+async fn adjust_inventory_rejects_a_fractional_quantity_on_a_whole_units_only_item() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
+    let item = create_item(&pool, &owner, "Lata", item::ItemType::Revenda, un, true, false).await;
+
+    let result = stock::adjust_inventory(
+        &pool,
+        &owner,
+        stock::AdjustmentRequest {
+            item_id: item.id.clone(),
+            new_quantity: dec!(3.5),
+            reason: "contagem".to_string(),
+        },
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(custoreal_domain::DomainError::FractionalQuantityNotAllowed { .. })
+    ));
+}
+
+#[tokio::test]
+async fn list_movements_returns_newest_first_and_list_open_lots_skips_depleted_ones() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
+    let item = create_item(&pool, &owner, "Garrafa", item::ItemType::Revenda, un, true, false).await;
+
+    stock::receive_purchase(
+        &pool,
+        stock::PurchaseEntryRequest {
+            item_id: item.id.clone(),
+            quantity: dec!(5),
+            unit_cost: dec!(2),
+            lot_code: Some("L1".to_string()),
+            expiry_date: None,
+            created_by: None,
+            note: Some("primeira entrega".to_string()),
+        },
+        reference_date(),
+    )
+    .await
+    .unwrap();
+
+    stock::sell_item(
+        &pool,
+        stock::SaleRequest {
+            item_id: item.id.clone(),
+            quantity: dec!(5),
+            reference_type: "sale_order".to_string(),
+            reference_id: "order-1".to_string(),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let movements = stock::list_movements(&pool, &item.id, 10).await.unwrap();
+    assert_eq!(movements.len(), 2);
+    assert_eq!(movements[0].movement_type, "saida_venda", "newest first");
+    assert_eq!(movements[1].movement_type, "entrada_compra");
+    assert_eq!(movements[1].note.as_deref(), Some("primeira entrega"));
+
+    // The lot opened by the purchase was fully consumed by the sale (FEFO
+    // draws it down to zero) — it must not show up as "open" stock.
+    let lots = stock::list_open_lots(&pool, &item.id).await.unwrap();
+    assert!(lots.is_empty());
 }

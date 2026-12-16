@@ -115,6 +115,7 @@ async fn stockroom_role_cannot_adjust_inventory_but_the_manager_can() {
             created_by: None,
             note: None,
         },
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     )
     .await
     .unwrap();

@@ -1,6 +1,6 @@
 mod repository;
 
 pub use repository::{
-    adjust_inventory, receive_purchase, sell_item, AdjustmentRequest, PurchaseEntryRequest,
-    SaleRequest,
+    adjust_inventory, list_movements, list_open_lots, receive_purchase, sell_item,
+    AdjustmentRequest, ItemLot, PurchaseEntryRequest, SaleRequest, StockMovement,
 };

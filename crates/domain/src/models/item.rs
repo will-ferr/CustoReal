@@ -149,7 +149,11 @@ fn classify_unique_violation(
 /// (e.g. `UN`) must be a whole number — otherwise a min-stock threshold of
 /// 2.5 units, or later a sale of 0.3 units, would be meaningless for
 /// something only ever counted in whole pieces.
-fn validate_quantity_fraction(value: Decimal, unit_code: &str, allows_fraction: bool) -> DomainResult<()> {
+pub(crate) fn validate_quantity_fraction(
+    value: Decimal,
+    unit_code: &str,
+    allows_fraction: bool,
+) -> DomainResult<()> {
     if !allows_fraction && !value.fract().is_zero() {
         return Err(DomainError::FractionalQuantityNotAllowed {
             unit_code: unit_code.to_string(),

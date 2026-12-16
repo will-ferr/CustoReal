@@ -103,6 +103,7 @@ async fn happy_path_computes_recipe_cost_and_simulates_margin_against_a_practice
             created_by: None,
             note: None,
         },
+        reference_date(),
     )
     .await
     .unwrap();
@@ -205,6 +206,7 @@ async fn item_without_a_practiced_price_yet_gets_no_margin_but_still_a_recommend
             created_by: None,
             note: None,
         },
+        reference_date(),
     )
     .await
     .unwrap();
