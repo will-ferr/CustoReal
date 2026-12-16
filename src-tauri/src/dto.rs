@@ -5,6 +5,7 @@ use custoreal_domain::models::payment_method::PaymentMethod;
 use custoreal_domain::models::pricing_params::PricingParameters;
 use custoreal_domain::models::unit::UnitOfMeasure;
 use custoreal_domain::pricing::RecommendedPriceResult;
+use custoreal_domain::stock::{ItemLot, StockMovement};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
@@ -230,6 +231,65 @@ impl From<RecommendedPriceResult> for PriceCalculationDto {
             practiced_price: money(result.practiced_price),
             real_margin_percent: result.real_margin_percent.map(money),
             warnings: result.warnings,
+        }
+    }
+}
+
+/// One entry in an item's stock ledger. `unit_cost` is redacted the same
+/// way `ItemDto::for_actor`'s cost fields are — whoever logged the
+/// movement may have typed the cost in themselves (see `receive_purchase`'s
+/// own doc comment on why that's fine), but a *different* viewer without
+/// [`Action::ViewFinancialReports`] reading it back later is exactly the
+/// cost-report access the role matrix keeps Caixa/Estoque out of.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StockMovementDto {
+    pub id: String,
+    pub movement_type: String,
+    pub quantity: String,
+    pub unit_cost: Option<String>,
+    pub note: Option<String>,
+    pub created_by_username: Option<String>,
+    pub created_at: String,
+}
+
+impl StockMovementDto {
+    pub fn for_actor(movement: &StockMovement, actor: &AuthenticatedUser) -> Self {
+        let can_view_costs = actor.role().allows(Action::ViewFinancialReports);
+
+        StockMovementDto {
+            id: movement.id.clone(),
+            movement_type: movement.movement_type.clone(),
+            quantity: money(movement.quantity),
+            unit_cost: can_view_costs.then(|| money(movement.unit_cost)),
+            note: movement.note.clone(),
+            created_by_username: movement.created_by_username.clone(),
+            created_at: movement.created_at.clone(),
+        }
+    }
+}
+
+/// A still-open stock lot, same cost-redaction rule as [`StockMovementDto`].
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemLotDto {
+    pub id: String,
+    pub lot_code: Option<String>,
+    pub expiry_date: Option<String>,
+    pub quantity: String,
+    pub unit_cost: Option<String>,
+}
+
+impl ItemLotDto {
+    pub fn for_actor(lot: &ItemLot, actor: &AuthenticatedUser) -> Self {
+        let can_view_costs = actor.role().allows(Action::ViewFinancialReports);
+
+        ItemLotDto {
+            id: lot.id.clone(),
+            lot_code: lot.lot_code.clone(),
+            expiry_date: lot.expiry_date.map(|date| date.format("%Y-%m-%d").to_string()),
+            quantity: money(lot.quantity),
+            unit_cost: can_view_costs.then(|| money(lot.unit_cost)),
         }
     }
 }

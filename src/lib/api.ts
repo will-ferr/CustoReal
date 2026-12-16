@@ -1,17 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import type {
+  AdjustInventoryInput,
   AppError,
   FixedCost,
   Item,
+  ItemLot,
   ItemType,
   NewFixedCostInput,
   NewItemInput,
   PaymentMethod,
   PriceCalculation,
   PricingParameters,
+  ReceivePurchaseInput,
   Role,
   SetPricingParametersInput,
+  StockMovement,
   Unit,
   UpdateItemInput,
   User,
@@ -76,4 +80,10 @@ export const api = {
   calculatePrice: (itemId: string) => call<PriceCalculation>("calculate_price", { itemId }),
   overrideItemPrice: (itemId: string, newPrice: string, reason: string) =>
     call<void>("override_item_price", { itemId, newPrice, reason }),
+  listLowStockItems: () => call<Item[]>("list_low_stock_items"),
+  receivePurchase: (payload: ReceivePurchaseInput) => call<void>("receive_purchase", { payload }),
+  adjustInventory: (payload: AdjustInventoryInput) => call<void>("adjust_inventory", { payload }),
+  listStockMovements: (itemId: string) =>
+    call<StockMovement[]>("list_stock_movements", { itemId }),
+  listOpenLots: (itemId: string) => call<ItemLot[]>("list_open_lots", { itemId }),
 };

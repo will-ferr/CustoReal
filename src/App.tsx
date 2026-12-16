@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api, CommandError } from "./lib/api";
 import { Bootstrap } from "./pages/Bootstrap";
+import { Estoque } from "./pages/Estoque";
 import { Items } from "./pages/Items";
 import { Login } from "./pages/Login";
 import { Pricing } from "./pages/Pricing";
-import { canViewFinancials, errorMessage, type User } from "./types";
+import { canAdjustStockManually, canViewFinancials, errorMessage, type User } from "./types";
 
-type Tab = "items" | "pricing";
+type Tab = "items" | "estoque" | "pricing";
 
 type Screen =
   | { kind: "loading" }
@@ -104,7 +105,8 @@ export function App() {
 
     case "authenticated": {
       const canSeeFinancials = canViewFinancials(screen.user.role);
-      const activeTab = canSeeFinancials ? tab : "items";
+      const canAdjustStock = canAdjustStockManually(screen.user.role);
+      const activeTab = tab === "pricing" && !canSeeFinancials ? "items" : tab;
 
       return (
         <div className="app-shell">
@@ -117,6 +119,12 @@ export function App() {
                   onClick={() => setTab("items")}
                 >
                   Cadastros
+                </button>
+                <button
+                  className={activeTab === "estoque" ? "nav-tab active" : "nav-tab"}
+                  onClick={() => setTab("estoque")}
+                >
+                  Estoque
                 </button>
                 {canSeeFinancials && (
                   <button
@@ -138,11 +146,11 @@ export function App() {
             </div>
           </header>
           <main className="app-body">
-            {activeTab === "items" ? (
-              <Items canViewFinancials={canSeeFinancials} />
-            ) : (
-              <Pricing />
+            {activeTab === "items" && <Items canViewFinancials={canSeeFinancials} />}
+            {activeTab === "estoque" && (
+              <Estoque canAdjustStockManually={canAdjustStock} canViewFinancials={canSeeFinancials} />
             )}
+            {activeTab === "pricing" && <Pricing />}
           </main>
         </div>
       );

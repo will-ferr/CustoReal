@@ -24,6 +24,14 @@ export function canViewFinancials(role: Role): boolean {
   return role === "dono" || role === "gerente";
 }
 
+/** Same UI-convenience caveat as [[canViewFinancials]] — mirrors
+ * Action::AdjustStockManually's Dono/Gerente-only allowance. A manual
+ * stock adjustment always re-checks this on the backend regardless of
+ * whether the button was shown. */
+export function canAdjustStockManually(role: Role): boolean {
+  return role === "dono" || role === "gerente";
+}
+
 // AppError serializes via serde's adjacently-tagged representation
 // (#[serde(tag = "code", content = "message")]): every variant carries both
 // keys, so a payload-less variant like NotAuthenticated still serializes
@@ -169,6 +177,62 @@ export interface SetPricingParametersInput {
   estimatedMonthlySalesQty: DecimalString;
   defaultPaymentMethodId: number | null;
   effectiveFrom: string;
+}
+
+/** Mirrors src-tauri/src/commands/stock.rs::ReceivePurchasePayload. */
+export interface ReceivePurchaseInput {
+  itemId: string;
+  quantity: DecimalString;
+  unitCost: DecimalString;
+  lotCode: string | null;
+  expiryDate: string | null;
+  note: string | null;
+}
+
+/** Mirrors src-tauri/src/commands/stock.rs::AdjustInventoryPayload. */
+export interface AdjustInventoryInput {
+  itemId: string;
+  newQuantity: DecimalString;
+  reason: string;
+}
+
+export type MovementType =
+  | "entrada_compra"
+  | "saida_venda"
+  | "ajuste_positivo"
+  | "ajuste_negativo"
+  | "perda"
+  | "producao_consumo"
+  | "producao_entrada";
+
+export const MOVEMENT_TYPE_LABELS: Record<MovementType, string> = {
+  entrada_compra: "Entrada (compra)",
+  saida_venda: "Saída (venda)",
+  ajuste_positivo: "Ajuste positivo",
+  ajuste_negativo: "Ajuste negativo",
+  perda: "Perda",
+  producao_consumo: "Consumo de produção",
+  producao_entrada: "Entrada de produção",
+};
+
+export interface StockMovement {
+  id: string;
+  movementType: MovementType;
+  quantity: DecimalString;
+  /** `null` for a role without [[canViewFinancials]] — same redaction
+   * rule as `Item.averageCost`. */
+  unitCost: DecimalString | null;
+  note: string | null;
+  createdByUsername: string | null;
+  createdAt: string;
+}
+
+export interface ItemLot {
+  id: string;
+  lotCode: string | null;
+  expiryDate: string | null;
+  quantity: DecimalString;
+  unitCost: DecimalString | null;
 }
 
 export interface PriceCalculation {
