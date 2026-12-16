@@ -1,10 +1,14 @@
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
+use crate::models::payment_method;
 use crate::money::{parse_decimal, to_text};
+
+const DATE_FORMAT: &str = "%Y-%m-%d";
 
 #[derive(Debug, Clone)]
 pub struct PricingParameters {
@@ -22,7 +26,56 @@ pub struct NewPricingParameters {
     pub target_margin_percent: Decimal,
     pub estimated_monthly_sales_qty: Decimal,
     pub default_payment_method_id: Option<i64>,
-    pub effective_from: String,
+    pub effective_from: NaiveDate,
+}
+
+/// Mirrors the same checks `pricing::engine` applies when it actually runs
+/// the formula — enforced here too, not just at the Tauri command, so bad
+/// parameters are rejected at the moment they're saved instead of
+/// resurfacing later as a confusing `UnachievableMargin`/
+/// `NonPositiveQuantity` on every subsequent price calculation, far from
+/// the field that was actually wrong.
+async fn validate(pool: &SqlitePool, params: &NewPricingParameters) -> DomainResult<Decimal> {
+    if params.tax_percent < Decimal::ZERO {
+        return Err(DomainError::InvalidPercentage {
+            field: "tax_percent",
+            value: params.tax_percent,
+        });
+    }
+    if params.target_margin_percent < Decimal::ZERO {
+        return Err(DomainError::InvalidPercentage {
+            field: "target_margin_percent",
+            value: params.target_margin_percent,
+        });
+    }
+    if !(Decimal::ZERO..Decimal::ONE_HUNDRED).contains(&params.default_loss_percent) {
+        return Err(DomainError::InvalidPercentage {
+            field: "default_loss_percent",
+            value: params.default_loss_percent,
+        });
+    }
+    if params.estimated_monthly_sales_qty <= Decimal::ZERO {
+        return Err(DomainError::NonPositiveQuantity {
+            value: params.estimated_monthly_sales_qty,
+        });
+    }
+
+    // payment_method::fee_percent already errors on a missing/inactive id
+    // (PaymentMethodNotFound) — reusing it here means an id that doesn't
+    // exist, or was deactivated after being picked, is caught now rather
+    // than surfacing as a foreign-key failure on this INSERT or a
+    // confusing error the next time a price gets calculated.
+    let payment_fee_percent = match params.default_payment_method_id {
+        Some(id) => payment_method::fee_percent(pool, id).await?,
+        None => Decimal::ZERO,
+    };
+
+    let total = params.tax_percent + payment_fee_percent + params.target_margin_percent;
+    if total >= Decimal::ONE_HUNDRED {
+        return Err(DomainError::UnachievableMargin { total });
+    }
+
+    Ok(payment_fee_percent)
 }
 
 /// Deactivates whatever parameter set is currently active and inserts the
@@ -36,6 +89,8 @@ pub async fn set_active(
 ) -> DomainResult<String> {
     actor.role().require(Action::ManageCostsAndPricingParameters)?;
 
+    let payment_fee_percent = validate(pool, &new_params).await?;
+
     let mut tx = pool.begin().await?;
 
     sqlx::query("UPDATE pricing_parameters SET active = 0 WHERE active = 1")
@@ -43,6 +98,7 @@ pub async fn set_active(
         .await?;
 
     let id = Uuid::new_v4().to_string();
+    let effective_from = new_params.effective_from.format(DATE_FORMAT).to_string();
     sqlx::query(
         r#"
         INSERT INTO pricing_parameters (
@@ -57,7 +113,7 @@ pub async fn set_active(
     .bind(to_text(new_params.target_margin_percent))
     .bind(to_text(new_params.estimated_monthly_sales_qty))
     .bind(new_params.default_payment_method_id)
-    .bind(&new_params.effective_from)
+    .bind(&effective_from)
     .execute(&mut *tx)
     .await?;
 
@@ -68,7 +124,8 @@ pub async fn set_active(
         "target_margin_percent": to_text(new_params.target_margin_percent),
         "estimated_monthly_sales_qty": to_text(new_params.estimated_monthly_sales_qty),
         "default_payment_method_id": new_params.default_payment_method_id,
-        "effective_from": new_params.effective_from,
+        "resolved_payment_fee_percent": to_text(payment_fee_percent),
+        "effective_from": effective_from,
     })
     .to_string();
 

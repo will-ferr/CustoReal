@@ -202,7 +202,7 @@ async fn only_dono_or_gerente_can_manage_fixed_costs_and_pricing_parameters() {
             target_margin_percent: dec!(20),
             estimated_monthly_sales_qty: dec!(100),
             default_payment_method_id: None,
-            effective_from: "2026-01-01".to_string(),
+            effective_from: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         },
     )
     .await;

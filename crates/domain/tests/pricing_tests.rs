@@ -52,7 +52,7 @@ async fn seed_fixed_cost_and_params(pool: &sqlx::SqlitePool, owner: &Authenticat
             target_margin_percent: dec!(20),
             estimated_monthly_sales_qty: dec!(300),
             default_payment_method_id: None,
-            effective_from: "2026-01-01".to_string(),
+            effective_from: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         },
     )
     .await
