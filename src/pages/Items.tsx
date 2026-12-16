@@ -194,7 +194,11 @@ export function Items({ canViewFinancials }: ItemsProps) {
     }
     setApplying(true);
     try {
-      await api.overrideItemPrice(calculatingItem.id, calculation.recommendedPrice, applyReason);
+      await api.overrideItemPrice(
+        calculatingItem.id,
+        toInputDecimal(calculation.recommendedPrice),
+        applyReason,
+      );
       closeCalculator();
       await load();
     } catch (err) {
