@@ -40,7 +40,6 @@ pub struct SaleRequest {
     pub quantity: Decimal,
     pub reference_type: String,
     pub reference_id: String,
-    pub created_by: Option<String>,
 }
 
 pub struct AdjustmentRequest {
@@ -183,18 +182,31 @@ async fn receive_purchase_tx(
 /// Sells `quantity` units of an item. For a `fabricado` item this does not
 /// touch the item's own stock (it is made to order) — it decomposes the sale
 /// through the active recipe and decrements each ingredient instead.
-pub async fn sell_item(pool: &SqlitePool, req: SaleRequest) -> DomainResult<()> {
+///
+/// Deliberately open to every role, like [`receive_purchase`] — and, like
+/// it, takes `actor` only for the ledger's `created_by` column, never a
+/// caller-supplied id that could be forged or left blank.
+pub async fn sell_item(pool: &SqlitePool, actor: &AuthenticatedUser, req: SaleRequest) -> DomainResult<()> {
     if req.quantity <= Decimal::ZERO {
         return Err(DomainError::NonPositiveQuantity { value: req.quantity });
     }
 
     let mut tx = begin(pool).await?;
-    sell_item_tx(&mut tx, &req).await?;
+    sell_item_tx(&mut tx, &req, actor.id()).await?;
     tx.commit().await?;
     Ok(())
 }
 
-async fn sell_item_tx(tx: &mut Transaction<'static, Sqlite>, req: &SaleRequest) -> DomainResult<()> {
+/// `pub(crate)` rather than private: `sale::repository::finalize_sale`
+/// needs to decrement several items inside one multi-line checkout's own
+/// transaction — calling the public [`sell_item`] once per line would each
+/// open and commit its own transaction, so a failure on line 3 could not
+/// roll back lines 1 and 2.
+pub(crate) async fn sell_item_tx(
+    tx: &mut Transaction<'static, Sqlite>,
+    req: &SaleRequest,
+    actor_id: &str,
+) -> DomainResult<()> {
     let row: Option<(String, String, bool)> = sqlx::query_as(
         r#"
         SELECT i.item_type, u.code, u.allows_fraction
@@ -217,7 +229,7 @@ async fn sell_item_tx(tx: &mut Transaction<'static, Sqlite>, req: &SaleRequest) 
     validate_quantity_fraction(req.quantity, &unit_code, allows_fraction)?;
 
     if item_type == "fabricado" {
-        consume_recipe_components(tx, req).await
+        consume_recipe_components(tx, req, actor_id).await
     } else {
         decrement_item_stock(
             tx,
@@ -226,7 +238,7 @@ async fn sell_item_tx(tx: &mut Transaction<'static, Sqlite>, req: &SaleRequest) 
             "saida_venda",
             Some(req.reference_type.as_str()),
             Some(&req.reference_id),
-            req.created_by.as_deref(),
+            Some(actor_id),
             None,
         )
         .await
@@ -236,6 +248,7 @@ async fn sell_item_tx(tx: &mut Transaction<'static, Sqlite>, req: &SaleRequest) 
 async fn consume_recipe_components(
     tx: &mut Transaction<'static, Sqlite>,
     req: &SaleRequest,
+    actor_id: &str,
 ) -> DomainResult<()> {
     let recipe: Option<(String, String)> =
         sqlx::query_as("SELECT id, yield_qty FROM recipes WHERE item_id = ? AND active = 1")
@@ -291,7 +304,7 @@ async fn consume_recipe_components(
             "producao_consumo",
             Some(req.reference_type.as_str()),
             Some(&req.reference_id),
-            req.created_by.as_deref(),
+            Some(actor_id),
             Some(note.as_str()),
         )
         .await?;

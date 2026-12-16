@@ -79,6 +79,8 @@ impl From<DomainError> for AppError {
             | DomainError::BootstrapRequiresOwnerRole
             | DomainError::PaymentMethodNotFound { .. }
             | DomainError::InvalidBackupFile { .. }
+            | DomainError::InactiveItem { .. }
+            | DomainError::SaleOrderNotFound { .. }
             | DomainError::NoActivePricingParameters => AppError::Validation(err.to_string()),
 
             // Everything else can embed SQL text, a file path, or a raw

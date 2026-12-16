@@ -94,16 +94,17 @@ async fn concurrent_sales_never_oversell_or_corrupt_balance() {
     let mut handles = Vec::new();
     for i in 0..20 {
         let pool = pool.clone();
+        let owner = owner.clone();
         let item_id = soda.id.clone();
         handles.push(tokio::spawn(async move {
             stock::sell_item(
                 &pool,
+                &owner,
                 stock::SaleRequest {
                     item_id,
                     quantity: dec!(1),
                     reference_type: "sale_order".to_string(),
                     reference_id: format!("order-{i}"),
-                    created_by: None,
                 },
             )
             .await
@@ -157,12 +158,12 @@ async fn selling_a_manufactured_item_consumes_ingredients_through_its_recipe_wit
 
     stock::sell_item(
         &pool,
+        &owner,
         stock::SaleRequest {
             item_id: burger.id.clone(),
             quantity: dec!(2),
             reference_type: "sale_order".to_string(),
             reference_id: "order-1".to_string(),
-            created_by: None,
         },
     )
     .await
@@ -206,12 +207,12 @@ async fn recipe_consumption_with_a_repeating_decimal_loss_factor_rounds_up_to_fo
 
     stock::sell_item(
         &pool,
+        &owner,
         stock::SaleRequest {
             item_id: bread.id.clone(),
             quantity: dec!(1),
             reference_type: "sale_order".to_string(),
             reference_id: "order-1".to_string(),
-            created_by: None,
         },
     )
     .await
@@ -234,12 +235,12 @@ async fn item_allowing_negative_stock_can_be_oversold() {
 
     stock::sell_item(
         &pool,
+        &owner,
         stock::SaleRequest {
             item_id: item_allowing_backorder.id.clone(),
             quantity: dec!(10),
             reference_type: "sale_order".to_string(),
             reference_id: "order-1".to_string(),
-            created_by: None,
         },
     )
     .await
@@ -261,12 +262,12 @@ async fn item_without_negative_stock_rejects_overselling() {
 
     let result = stock::sell_item(
         &pool,
+        &owner,
         stock::SaleRequest {
             item_id: controlled_item.id.clone(),
             quantity: dec!(4),
             reference_type: "sale_order".to_string(),
             reference_id: "order-1".to_string(),
-            created_by: None,
         },
     )
     .await;
@@ -325,12 +326,12 @@ async fn failed_recipe_consumption_rolls_back_every_component_decrement() {
 
     let result = stock::sell_item(
         &pool,
+        &owner,
         stock::SaleRequest {
             item_id: combo.id.clone(),
             quantity: dec!(5),
             reference_type: "sale_order".to_string(),
             reference_id: "order-1".to_string(),
-            created_by: None,
         },
     )
     .await;
@@ -413,12 +414,12 @@ async fn sell_item_rejects_a_fractional_quantity_on_a_whole_units_only_item() {
 
     let result = stock::sell_item(
         &pool,
+        &owner,
         stock::SaleRequest {
             item_id: item.id.clone(),
             quantity: dec!(1.5),
             reference_type: "sale_order".to_string(),
             reference_id: "order-1".to_string(),
-            created_by: None,
         },
     )
     .await;
@@ -480,12 +481,12 @@ async fn list_movements_returns_newest_first_and_list_open_lots_skips_depleted_o
 
     stock::sell_item(
         &pool,
+        &owner,
         stock::SaleRequest {
             item_id: item.id.clone(),
             quantity: dec!(5),
             reference_type: "sale_order".to_string(),
             reference_id: "order-1".to_string(),
-            created_by: None,
         },
     )
     .await

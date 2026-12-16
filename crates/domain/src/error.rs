@@ -143,6 +143,12 @@ pub enum DomainError {
 
     #[error("a conta inicial (bootstrap) deve ter o perfil 'dono'")]
     BootstrapRequiresOwnerRole,
+
+    #[error("item '{item_name}' está inativo e não pode ser vendido")]
+    InactiveItem { item_name: String },
+
+    #[error("venda {order_id} não encontrada")]
+    SaleOrderNotFound { order_id: String },
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;
