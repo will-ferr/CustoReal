@@ -94,13 +94,13 @@ async fn happy_path_computes_recipe_cost_and_simulates_margin_against_a_practice
     .unwrap();
     stock::receive_purchase(
         &pool,
+        &owner,
         stock::PurchaseEntryRequest {
             item_id: ground_beef.id.clone(),
             quantity: dec!(100),
             unit_cost: dec!(30),
             lot_code: None,
             expiry_date: None,
-            created_by: None,
             note: None,
         },
         reference_date(),
@@ -197,13 +197,13 @@ async fn item_without_a_practiced_price_yet_gets_no_margin_but_still_a_recommend
     // sale_price is left at its schema default of '0' — never set.
     stock::receive_purchase(
         &pool,
+        &owner,
         stock::PurchaseEntryRequest {
             item_id: soda.id.clone(),
             quantity: dec!(50),
             unit_cost: dec!(2),
             lot_code: None,
             expiry_date: None,
-            created_by: None,
             note: None,
         },
         reference_date(),

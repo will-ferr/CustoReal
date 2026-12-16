@@ -52,13 +52,13 @@ pub async fn receive_purchase(
 
     stock::receive_purchase(
         &state.pool,
+        &actor,
         stock::PurchaseEntryRequest {
             item_id: payload.item_id,
             quantity,
             unit_cost,
             lot_code: payload.lot_code.filter(|v| !v.trim().is_empty()),
             expiry_date,
-            created_by: Some(actor.id().to_string()),
             note: payload.note.filter(|v| !v.trim().is_empty()),
         },
         chrono::Local::now().date_naive(),

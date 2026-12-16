@@ -106,13 +106,13 @@ async fn stockroom_role_cannot_adjust_inventory_but_the_manager_can() {
 
     stock::receive_purchase(
         &pool,
+        &owner,
         stock::PurchaseEntryRequest {
             item_id: test_item.id.clone(),
             quantity: dec!(10),
             unit_cost: dec!(1),
             lot_code: None,
             expiry_date: None,
-            created_by: None,
             note: None,
         },
         NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),

@@ -15,7 +15,7 @@
 //! every later write behind a lock nobody will ever release.
 
 use chrono::NaiveDate;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use uuid::Uuid;
 
@@ -32,7 +32,6 @@ pub struct PurchaseEntryRequest {
     pub unit_cost: Decimal,
     pub lot_code: Option<String>,
     pub expiry_date: Option<NaiveDate>,
-    pub created_by: Option<String>,
     pub note: Option<String>,
 }
 
@@ -62,12 +61,16 @@ async fn begin(pool: &SqlitePool) -> DomainResult<Transaction<'static, Sqlite>> 
 /// `auth::role` — purchase/sale flows any staff member performs aren't
 /// gated): whoever receives the delivery is the one holding the invoice,
 /// so an `Estoque` operator sees the unit cost regardless of whether they
-/// can view cost *reports* elsewhere. `reference_date` is the caller's
+/// can view cost *reports* elsewhere. Still takes `actor` (not an optional,
+/// caller-supplied `created_by` string) so the ledger's audit trail can
+/// never be forged or left blank by a future caller — only whoever actually
+/// authenticated the call is recorded. `reference_date` is the caller's
 /// notion of "today" (local date), used only to reject a lot `expiry_date`
 /// already in the past — a receiving mistake worth catching immediately
 /// rather than silently storing an already-expired lot.
 pub async fn receive_purchase(
     pool: &SqlitePool,
+    actor: &AuthenticatedUser,
     req: PurchaseEntryRequest,
     reference_date: NaiveDate,
 ) -> DomainResult<()> {
@@ -90,7 +93,7 @@ pub async fn receive_purchase(
     }
 
     let mut tx = begin(pool).await?;
-    receive_purchase_tx(&mut tx, &req).await?;
+    receive_purchase_tx(&mut tx, &req, actor.id()).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -98,6 +101,7 @@ pub async fn receive_purchase(
 async fn receive_purchase_tx(
     tx: &mut Transaction<'static, Sqlite>,
     req: &PurchaseEntryRequest,
+    actor_id: &str,
 ) -> DomainResult<()> {
     let row: Option<(String, String, String, bool)> = sqlx::query_as(
         r#"
@@ -171,7 +175,7 @@ async fn receive_purchase_tx(
         Some("purchase"),
         None,
         req.note.as_deref(),
-        req.created_by.as_deref(),
+        Some(actor_id),
     )
     .await
 }
@@ -272,7 +276,13 @@ async fn consume_recipe_components(
         }
 
         let loss_factor = Decimal::ONE - (loss_percent / Decimal::ONE_HUNDRED);
-        let consumption = (component_qty * batches_sold) / loss_factor;
+        // Dividing by a loss factor routinely produces a repeating decimal
+        // (e.g. 1 / 0.9 = 1.111...); rounded up to 4 places, the same
+        // direction and precision `pricing::engine` uses for every
+        // loss-inflated cost figure — rounding consumption down would
+        // quietly understate what a recipe actually used.
+        let consumption = ((component_qty * batches_sold) / loss_factor)
+            .round_dp_with_strategy(4, RoundingStrategy::ToPositiveInfinity);
 
         decrement_item_stock(
             tx,
@@ -475,10 +485,13 @@ struct StockMovementRow {
 /// screen shows is a history, not a live balance (that's
 /// `items.current_stock_qty`, already validated on every write above).
 ///
-/// Orders by SQLite's implicit `rowid`, not `created_at`: two movements
-/// from the same transaction (e.g. a recipe's components, each decremented
-/// in turn) can land in the same millisecond, and `id` is a random UUID —
-/// neither breaks the tie in insertion order the way `rowid` reliably does.
+/// Orders by `created_at`, falling back to SQLite's implicit `rowid` only to
+/// break a tie within the same millisecond (e.g. a recipe's components,
+/// each decremented in turn) — `id` is a random UUID, so it can't break
+/// that tie in insertion order the way `rowid` normally does. `rowid` alone
+/// isn't reliable as the primary key here: this table has a `TEXT PRIMARY
+/// KEY`, not an `INTEGER PRIMARY KEY`, and SQLite is free to renumber such
+/// rowids on `VACUUM` (including the `VACUUM INTO` backups use).
 pub async fn list_movements(
     pool: &SqlitePool,
     item_id: &str,
@@ -490,7 +503,7 @@ pub async fn list_movements(
         FROM stock_movements m
         LEFT JOIN users u ON u.id = m.created_by
         WHERE m.item_id = ?
-        ORDER BY m.rowid DESC
+        ORDER BY m.created_at DESC, m.rowid DESC
         LIMIT ?
         "#,
     )

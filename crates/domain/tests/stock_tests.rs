@@ -54,16 +54,22 @@ async fn create_item(
     .unwrap()
 }
 
-async fn receive(pool: &sqlx::SqlitePool, item_id: &str, quantity: rust_decimal::Decimal, unit_cost: rust_decimal::Decimal) {
+async fn receive(
+    pool: &sqlx::SqlitePool,
+    actor: &AuthenticatedUser,
+    item_id: &str,
+    quantity: rust_decimal::Decimal,
+    unit_cost: rust_decimal::Decimal,
+) {
     stock::receive_purchase(
         pool,
+        actor,
         stock::PurchaseEntryRequest {
             item_id: item_id.to_string(),
             quantity,
             unit_cost,
             lot_code: None,
             expiry_date: None,
-            created_by: None,
             note: None,
         },
         reference_date(),
@@ -79,7 +85,7 @@ async fn concurrent_sales_never_oversell_or_corrupt_balance() {
     let unit_id = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
 
     let soda = create_item(&pool, &owner, "Refrigerante lata", item::ItemType::Revenda, unit_id, true, false).await;
-    receive(&pool, &soda.id, dec!(10), dec!(2)).await;
+    receive(&pool, &owner, &soda.id, dec!(10), dec!(2)).await;
 
     // Twenty concurrent buyers racing for ten cans: exactly ten must
     // succeed, exactly ten must be told there's no stock, and the final
@@ -128,7 +134,7 @@ async fn selling_a_manufactured_item_consumes_ingredients_through_its_recipe_wit
     let kg = unit::find_by_code(&pool, "KG").await.unwrap().unwrap().id;
 
     let ground_beef = create_item(&pool, &owner, "Carne moída", item::ItemType::Insumo, kg, true, false).await;
-    receive(&pool, &ground_beef.id, dec!(100), dec!(30)).await;
+    receive(&pool, &owner, &ground_beef.id, dec!(100), dec!(30)).await;
 
     let burger = create_item(&pool, &owner, "X-Burger", item::ItemType::Fabricado, un, false, false).await;
 
@@ -168,6 +174,55 @@ async fn selling_a_manufactured_item_consumes_ingredients_through_its_recipe_wit
 }
 
 #[tokio::test]
+async fn recipe_consumption_with_a_repeating_decimal_loss_factor_rounds_up_to_four_places() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
+
+    let flour = create_item(&pool, &owner, "Farinha", item::ItemType::Insumo, un, true, false).await;
+    receive(&pool, &owner, &flour.id, dec!(1000), dec!(1)).await;
+
+    let bread = create_item(&pool, &owner, "Pão", item::ItemType::Fabricado, un, false, false).await;
+
+    // 1 / 0.9 = 1.111... (non-terminating) — without rounding, this lands
+    // in current_stock_qty/stock_movements/item_lots with far more than
+    // the 4-place precision every other quantity in the system uses.
+    recipe::create(
+        &pool,
+        recipe::NewRecipe {
+            item_id: bread.id.clone(),
+            yield_qty: dec!(1),
+            yield_unit_id: un,
+            components: vec![recipe::NewComponent {
+                component_item_id: flour.id.clone(),
+                quantity: dec!(1),
+                unit_id: un,
+                loss_percent: dec!(10),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+
+    stock::sell_item(
+        &pool,
+        stock::SaleRequest {
+            item_id: bread.id.clone(),
+            quantity: dec!(1),
+            reference_type: "sale_order".to_string(),
+            reference_id: "order-1".to_string(),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let after = item::find_by_id(&pool, &flour.id).await.unwrap().unwrap();
+    // 1000 - ceil4(1 / 0.9) = 1000 - 1.1112 = 998.8888
+    assert_eq!(after.current_stock_qty, dec!(998.8888));
+}
+
+#[tokio::test]
 async fn item_allowing_negative_stock_can_be_oversold() {
     let pool = db::connect_in_memory().await.unwrap();
     let owner = bootstrap(&pool).await;
@@ -175,7 +230,7 @@ async fn item_allowing_negative_stock_can_be_oversold() {
 
     let item_allowing_backorder =
         create_item(&pool, &owner, "Item sob encomenda", item::ItemType::Revenda, unit_id, true, true).await;
-    receive(&pool, &item_allowing_backorder.id, dec!(5), dec!(1)).await;
+    receive(&pool, &owner, &item_allowing_backorder.id, dec!(5), dec!(1)).await;
 
     stock::sell_item(
         &pool,
@@ -202,7 +257,7 @@ async fn item_without_negative_stock_rejects_overselling() {
 
     let controlled_item =
         create_item(&pool, &owner, "Item controlado", item::ItemType::Revenda, unit_id, true, false).await;
-    receive(&pool, &controlled_item.id, dec!(3), dec!(1)).await;
+    receive(&pool, &owner, &controlled_item.id, dec!(3), dec!(1)).await;
 
     let result = stock::sell_item(
         &pool,
@@ -232,10 +287,10 @@ async fn failed_recipe_consumption_rolls_back_every_component_decrement() {
     let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
 
     let plentiful = create_item(&pool, &owner, "Insumo abundante", item::ItemType::Insumo, un, true, false).await;
-    receive(&pool, &plentiful.id, dec!(100), dec!(1)).await;
+    receive(&pool, &owner, &plentiful.id, dec!(100), dec!(1)).await;
 
     let scarce = create_item(&pool, &owner, "Insumo escasso", item::ItemType::Insumo, un, true, false).await;
-    receive(&pool, &scarce.id, dec!(1), dec!(1)).await;
+    receive(&pool, &owner, &scarce.id, dec!(1), dec!(1)).await;
 
     let combo = create_item(&pool, &owner, "Combo", item::ItemType::Fabricado, un, false, false).await;
 
@@ -299,13 +354,13 @@ async fn receive_purchase_rejects_a_fractional_quantity_on_a_whole_units_only_it
 
     let result = stock::receive_purchase(
         &pool,
+        &owner,
         stock::PurchaseEntryRequest {
             item_id: item.id.clone(),
             quantity: dec!(2.5),
             unit_cost: dec!(1),
             lot_code: None,
             expiry_date: None,
-            created_by: None,
             note: None,
         },
         reference_date(),
@@ -329,13 +384,13 @@ async fn receive_purchase_rejects_a_lot_that_already_expired() {
 
     let result = stock::receive_purchase(
         &pool,
+        &owner,
         stock::PurchaseEntryRequest {
             item_id: item.id.clone(),
             quantity: dec!(10),
             unit_cost: dec!(1),
             lot_code: Some("L1".to_string()),
             expiry_date: Some(reference_date().pred_opt().unwrap()),
-            created_by: None,
             note: None,
         },
         reference_date(),
@@ -354,7 +409,7 @@ async fn sell_item_rejects_a_fractional_quantity_on_a_whole_units_only_item() {
     let owner = bootstrap(&pool).await;
     let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
     let item = create_item(&pool, &owner, "Lata", item::ItemType::Revenda, un, true, false).await;
-    receive(&pool, &item.id, dec!(10), dec!(1)).await;
+    receive(&pool, &owner, &item.id, dec!(10), dec!(1)).await;
 
     let result = stock::sell_item(
         &pool,
@@ -409,13 +464,13 @@ async fn list_movements_returns_newest_first_and_list_open_lots_skips_depleted_o
 
     stock::receive_purchase(
         &pool,
+        &owner,
         stock::PurchaseEntryRequest {
             item_id: item.id.clone(),
             quantity: dec!(5),
             unit_cost: dec!(2),
             lot_code: Some("L1".to_string()),
             expiry_date: None,
-            created_by: None,
             note: Some("primeira entrega".to_string()),
         },
         reference_date(),
