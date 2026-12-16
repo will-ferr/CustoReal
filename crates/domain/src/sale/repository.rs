@@ -128,14 +128,15 @@ pub async fn finalize_sale(
             return Err(DomainError::ItemWithoutPrice { item_name });
         }
         // Commercial rounding (nearest, ties away from zero) — not the
-        // Decimal default (nearest, ties to even), which would round an
-        // exact half-cent sale down as often as up, and not the cost-side
-        // "always toward positive infinity" convention used elsewhere in
-        // this codebase, which would round every non-exact value up and
-        // overcharge. A sale by weight landing on exactly half a cent
-        // (0.350kg * R$12,90 = R$4,515) must round to R$4,52, matching
-        // what a scale/till display would show; this is what the customer
-        // is actually charged, not an internal cost figure.
+        // Decimal default (nearest, ties to even), which rounds an exact
+        // tie toward whichever neighbor has an even last digit regardless
+        // of direction: R$1 * 4.525kg is an exact tie between R$4.52 and
+        // R$4.53, and ties-to-even would pick R$4.52 (the even one) where
+        // a till/scale display rounds up to R$4.53. Also deliberately not
+        // the cost-side "always toward positive infinity" convention used
+        // elsewhere in this codebase, which would round every non-exact
+        // value up and overcharge — this is what the customer is actually
+        // charged, not an internal cost figure.
         let total_price =
             (unit_price * line.quantity).round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
         total_amount += total_price;
