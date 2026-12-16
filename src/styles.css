@@ -138,6 +138,34 @@ button.primary:disabled {
   padding: 12px 20px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+  gap: 16px;
+}
+
+.app-header-left {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.app-nav {
+  display: flex;
+  gap: 4px;
+}
+
+.nav-tab {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.85rem;
+  padding: 6px 12px;
+  border-radius: 6px;
+}
+
+.nav-tab.active {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .app-header .who {
@@ -278,4 +306,50 @@ button.primary:disabled {
   display: flex;
   gap: 12px;
   white-space: nowrap;
+}
+
+.pricing-section {
+  margin-bottom: 32px;
+}
+
+.pricing-section h2 {
+  margin: 0 0 4px;
+}
+
+.pricing-section > p.subtitle {
+  margin-top: 0;
+  margin-bottom: 16px;
+}
+
+.success-message {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+  margin-bottom: 16px;
+}
+
+.calc-breakdown {
+  width: 100%;
+  max-width: 420px;
+  border-collapse: collapse;
+  margin-bottom: 16px;
+}
+
+.calc-breakdown td {
+  padding: 6px 4px;
+  font-size: 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.calc-breakdown td:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.calc-breakdown tr.calc-highlight td {
+  font-weight: 700;
+  font-size: 1rem;
 }

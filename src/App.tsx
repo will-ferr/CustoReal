@@ -4,7 +4,10 @@ import { api, CommandError } from "./lib/api";
 import { Bootstrap } from "./pages/Bootstrap";
 import { Items } from "./pages/Items";
 import { Login } from "./pages/Login";
-import { errorMessage, type User } from "./types";
+import { Pricing } from "./pages/Pricing";
+import { canViewFinancials, errorMessage, type User } from "./types";
+
+type Tab = "items" | "pricing";
 
 type Screen =
   | { kind: "loading" }
@@ -15,6 +18,7 @@ type Screen =
 
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
+  const [tab, setTab] = useState<Tab>("items");
 
   const resolveInitialScreen = useCallback(async () => {
     setScreen({ kind: "loading" });
@@ -98,11 +102,32 @@ export function App() {
     case "login":
       return <Login onLoggedIn={(user) => setScreen({ kind: "authenticated", user })} />;
 
-    case "authenticated":
+    case "authenticated": {
+      const canSeeFinancials = canViewFinancials(screen.user.role);
+      const activeTab = canSeeFinancials ? tab : "items";
+
       return (
         <div className="app-shell">
           <header className="app-header">
-            <strong>CustoReal</strong>
+            <div className="app-header-left">
+              <strong>CustoReal</strong>
+              <nav className="app-nav">
+                <button
+                  className={activeTab === "items" ? "nav-tab active" : "nav-tab"}
+                  onClick={() => setTab("items")}
+                >
+                  Cadastros
+                </button>
+                {canSeeFinancials && (
+                  <button
+                    className={activeTab === "pricing" ? "nav-tab active" : "nav-tab"}
+                    onClick={() => setTab("pricing")}
+                  >
+                    Custos e precificação
+                  </button>
+                )}
+              </nav>
+            </div>
             <div className="who">
               <span>
                 {screen.user.username} · {screen.user.role}
@@ -113,9 +138,14 @@ export function App() {
             </div>
           </header>
           <main className="app-body">
-            <Items />
+            {activeTab === "items" ? (
+              <Items canViewFinancials={canSeeFinancials} />
+            ) : (
+              <Pricing />
+            )}
           </main>
         </div>
       );
+    }
   }
 }

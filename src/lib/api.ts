@@ -1,6 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 
-import type { AppError, Item, ItemType, NewItemInput, Role, Unit, UpdateItemInput, User } from "../types";
+import type {
+  AppError,
+  FixedCost,
+  Item,
+  ItemType,
+  NewFixedCostInput,
+  NewItemInput,
+  PaymentMethod,
+  PriceCalculation,
+  PricingParameters,
+  Role,
+  SetPricingParametersInput,
+  Unit,
+  UpdateItemInput,
+  User,
+} from "../types";
 
 /** Wraps a rejected Tauri command's payload — already the serialized
  * `AppError` shape from the backend — so call sites can catch one typed
@@ -50,4 +65,15 @@ export const api = {
     call<void>("update_item", { itemId, payload }),
   setItemActive: (itemId: string, active: boolean) =>
     call<void>("set_item_active", { itemId, active }),
+  listPaymentMethods: () => call<PaymentMethod[]>("list_payment_methods"),
+  listFixedCosts: () => call<FixedCost[]>("list_fixed_costs"),
+  createFixedCost: (payload: NewFixedCostInput) => call<void>("create_fixed_cost", { payload }),
+  setFixedCostActive: (fixedCostId: string, active: boolean) =>
+    call<void>("set_fixed_cost_active", { fixedCostId, active }),
+  getPricingParameters: () => call<PricingParameters | null>("get_pricing_parameters"),
+  setPricingParameters: (payload: SetPricingParametersInput) =>
+    call<void>("set_pricing_parameters", { payload }),
+  calculatePrice: (itemId: string) => call<PriceCalculation>("calculate_price", { itemId }),
+  overrideItemPrice: (itemId: string, newPrice: string, reason: string) =>
+    call<void>("override_item_price", { itemId, newPrice, reason }),
 };

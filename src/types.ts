@@ -10,6 +10,20 @@ export interface User {
   role: Role;
 }
 
+/** Mirrors the backend's role matrix (crates/domain/src/auth/role.rs) for
+ * the one thing the UI needs to decide on its own: whether to even show a
+ * cost/margin-revealing control (a column, a "calcular preço" button) to
+ * the current session. This is UI convenience only, never the actual
+ * enforcement — every command that returns or acts on that data checks
+ * the same permission again on the backend regardless of what this
+ * returns, so a stale copy here can make the UI hide something it
+ * shouldn't, or show a button that still gets denied on click, but can
+ * never grant access on its own. Keep in sync with
+ * Action::ViewFinancialReports's Dono/Gerente-only allowance by hand. */
+export function canViewFinancials(role: Role): boolean {
+  return role === "dono" || role === "gerente";
+}
+
 // AppError serializes via serde's adjacently-tagged representation
 // (#[serde(tag = "code", content = "message")]): every variant carries both
 // keys, so a payload-less variant like NotAuthenticated still serializes
@@ -100,4 +114,71 @@ export interface UpdateItemInput {
   minStockQty: DecimalString;
   trackStock: boolean;
   allowNegativeStock: boolean;
+}
+
+export interface PaymentMethod {
+  id: number;
+  name: string;
+  feePercent: DecimalString;
+  active: boolean;
+}
+
+export type FixedCostCategory = "aluguel" | "folha" | "energia" | "agua" | "servicos" | "outros";
+
+export const FIXED_COST_CATEGORY_LABELS: Record<FixedCostCategory, string> = {
+  aluguel: "Aluguel",
+  folha: "Folha de pagamento",
+  energia: "Energia",
+  agua: "Água",
+  servicos: "Serviços",
+  outros: "Outros",
+};
+
+export interface FixedCost {
+  id: string;
+  name: string;
+  category: FixedCostCategory;
+  monthlyAmount: DecimalString;
+  active: boolean;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+}
+
+/** Mirrors src-tauri/src/commands/pricing.rs::NewFixedCostPayload. */
+export interface NewFixedCostInput {
+  name: string;
+  category: FixedCostCategory;
+  monthlyAmount: DecimalString;
+  effectiveFrom: string;
+}
+
+export interface PricingParameters {
+  id: string;
+  taxPercent: DecimalString;
+  defaultLossPercent: DecimalString;
+  targetMarginPercent: DecimalString;
+  estimatedMonthlySalesQty: DecimalString;
+  defaultPaymentMethodId: number | null;
+}
+
+/** Mirrors src-tauri/src/commands/pricing.rs::SetPricingParametersPayload. */
+export interface SetPricingParametersInput {
+  taxPercent: DecimalString;
+  defaultLossPercent: DecimalString;
+  targetMarginPercent: DecimalString;
+  estimatedMonthlySalesQty: DecimalString;
+  defaultPaymentMethodId: number | null;
+  effectiveFrom: string;
+}
+
+export interface PriceCalculation {
+  directUnitCost: DecimalString;
+  lossCost: DecimalString;
+  fixedCostAllocated: DecimalString;
+  recommendedPrice: DecimalString;
+  practicedPrice: DecimalString;
+  /** `null` when the item has no practiced price yet — there is nothing
+   * to simulate a margin against. */
+  realMarginPercent: DecimalString | null;
+  warnings: string[];
 }
