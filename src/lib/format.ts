@@ -52,3 +52,27 @@ export function localTodayIso(): string {
   const day = String(d.getDate()).padStart(2, "0");
   return `${d.getFullYear()}-${month}-${day}`;
 }
+
+/** Renders a backend UTC timestamp (e.g. stock_movements.created_at,
+ * "2026-12-16T14:03:22.123Z") in the viewer's local time and pt-BR
+ * format — display-only, same caveat as `formatCurrency`. Showing the
+ * raw UTC string would read three hours ahead for a Brazil-based user
+ * and in the wrong format besides. */
+export function formatDateTime(utcTimestamp: string): string {
+  const parsed = new Date(utcTimestamp);
+  if (Number.isNaN(parsed.getTime())) return utcTimestamp;
+  return parsed.toLocaleString("pt-BR");
+}
+
+/** Renders a backend date-only string ("2026-12-16", no time component)
+ * as "16/12/2026". Deliberately does NOT go through `Date` — a date-only
+ * string parses as UTC midnight, and formatting that in a negative-UTC
+ * timezone (Brazil, UTC-3) rolls it back to the previous day. This value
+ * has no time component to convert in the first place, so it's just a
+ * field reorder. */
+export function formatDate(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate);
+  if (!match) return isoDate;
+  const [, year, month, day] = match;
+  return `${day}/${month}/${year}`;
+}

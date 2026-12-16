@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api, CommandError } from "../lib/api";
-import { formatCurrency, formatQuantity, toInputDecimal } from "../lib/format";
+import { formatCurrency, formatDate, formatDateTime, formatQuantity, toInputDecimal } from "../lib/format";
 import {
   errorMessage,
   MOVEMENT_TYPE_LABELS,
@@ -101,6 +101,10 @@ export function Estoque({ canAdjustStockManually, canViewFinancials }: EstoquePr
     return units.find((u) => u.id === unitId)?.code ?? "?";
   }
 
+  function unitAllowsFraction(unitId: number): boolean {
+    return units.find((u) => u.id === unitId)?.allowsFraction ?? true;
+  }
+
   function startReceive(item: Item) {
     setReceivingItem(item);
     setReceiveForm(EMPTY_RECEIVE_FORM);
@@ -132,7 +136,14 @@ export function Estoque({ canAdjustStockManually, canViewFinancials }: EstoquePr
 
   function startAdjust(item: Item) {
     setAdjustingItem(item);
-    setAdjustForm({ newQuantity: toInputDecimal(item.currentStockQty), reason: "" });
+    // A whole-units item can still carry a fractional balance internally
+    // (e.g. half a loaf left over from a recipe sold in portions) even
+    // though a *new* manual count must be a whole number — pre-filling
+    // that fractional balance here would hand the user a value their own
+    // unchanged submission gets rejected for. Leave it blank instead of
+    // guessing a rounding direction for them.
+    const prefill = unitAllowsFraction(item.unitId) ? toInputDecimal(item.currentStockQty) : "";
+    setAdjustForm({ newQuantity: prefill, reason: "" });
     setAdjustError(null);
   }
 
@@ -333,7 +344,7 @@ export function Estoque({ canAdjustStockManually, canViewFinancials }: EstoquePr
                       {lots.map((lot) => (
                         <tr key={lot.id}>
                           <td>{lot.lotCode ?? "—"}</td>
-                          <td>{lot.expiryDate ?? "—"}</td>
+                          <td>{lot.expiryDate ? formatDate(lot.expiryDate) : "—"}</td>
                           <td>{formatQuantity(lot.quantity)}</td>
                           {canViewFinancials && (
                             <td>{lot.unitCost ? formatCurrency(lot.unitCost) : "—"}</td>
@@ -360,7 +371,7 @@ export function Estoque({ canAdjustStockManually, canViewFinancials }: EstoquePr
                 <tbody>
                   {movements.map((movement) => (
                     <tr key={movement.id}>
-                      <td>{movement.createdAt}</td>
+                      <td>{formatDateTime(movement.createdAt)}</td>
                       <td>{MOVEMENT_TYPE_LABELS[movement.movementType]}</td>
                       <td>{formatQuantity(movement.quantity)}</td>
                       {canViewFinancials && (
