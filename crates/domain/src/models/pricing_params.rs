@@ -35,7 +35,24 @@ pub struct NewPricingParameters {
 /// resurfacing later as a confusing `UnachievableMargin`/
 /// `NonPositiveQuantity` on every subsequent price calculation, far from
 /// the field that was actually wrong.
-async fn validate(pool: &SqlitePool, params: &NewPricingParameters) -> DomainResult<Decimal> {
+async fn validate(
+    pool: &SqlitePool,
+    params: &NewPricingParameters,
+    reference_date: NaiveDate,
+) -> DomainResult<Decimal> {
+    // set_active below activates this row immediately regardless of
+    // effective_from, and find_active ignores the column entirely — unlike
+    // fixed_cost, there is no scheduling mechanism here, so a future date
+    // would just be silently treated as "now," leaving the person who set
+    // it believing a change is scheduled when it's already live. Rejecting
+    // it is simpler than half-building a feature nothing else honors.
+    if params.effective_from > reference_date {
+        return Err(DomainError::InvalidArgument {
+            field: "effective_from",
+            reason: "não pode ser uma data futura — os parâmetros entram em vigor imediatamente",
+        });
+    }
+
     if params.tax_percent < Decimal::ZERO {
         return Err(DomainError::InvalidPercentage {
             field: "tax_percent",
@@ -82,14 +99,19 @@ async fn validate(pool: &SqlitePool, params: &NewPricingParameters) -> DomainRes
 /// new one in the same transaction, so there is never a moment with zero or
 /// two active rows and every past calculation keeps pointing at the
 /// parameters that were actually in force when it ran.
+///
+/// `reference_date` is the caller's notion of "today" (local date, not
+/// UTC) and is used only to reject a future `effective_from` — see
+/// [`validate`] for why that's necessary.
 pub async fn set_active(
     pool: &SqlitePool,
     actor: &AuthenticatedUser,
     new_params: NewPricingParameters,
+    reference_date: NaiveDate,
 ) -> DomainResult<String> {
     actor.role().require(Action::ManageCostsAndPricingParameters)?;
 
-    let payment_fee_percent = validate(pool, &new_params).await?;
+    let payment_fee_percent = validate(pool, &new_params, reference_date).await?;
 
     let mut tx = pool.begin().await?;
 

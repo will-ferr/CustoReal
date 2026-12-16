@@ -204,6 +204,7 @@ async fn only_dono_or_gerente_can_manage_fixed_costs_and_pricing_parameters() {
             default_payment_method_id: None,
             effective_from: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         },
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
     )
     .await;
     assert!(matches!(denied_params, Err(DomainError::PermissionDenied { .. })));

@@ -54,6 +54,7 @@ async fn seed_fixed_cost_and_params(pool: &sqlx::SqlitePool, owner: &Authenticat
             default_payment_method_id: None,
             effective_from: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
         },
+        reference_date(),
     )
     .await
     .unwrap();

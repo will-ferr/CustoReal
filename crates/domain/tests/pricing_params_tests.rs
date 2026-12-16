@@ -9,6 +9,10 @@ use custoreal_domain::models::pricing_params::{self, NewPricingParameters};
 use custoreal_domain::{db, DomainError};
 use rust_decimal_macros::dec;
 
+fn reference_date() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 6, 1).unwrap()
+}
+
 async fn bootstrap(pool: &sqlx::SqlitePool) -> AuthenticatedUser {
     auth::bootstrap_owner(
         pool,
@@ -39,7 +43,34 @@ async fn accepts_well_formed_parameters() {
     let pool = db::connect_in_memory().await.unwrap();
     let owner = bootstrap(&pool).await;
 
-    pricing_params::set_active(&pool, &owner, base_params()).await.unwrap();
+    pricing_params::set_active(&pool, &owner, base_params(), reference_date())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn rejects_a_future_effective_from() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+
+    // set_active activates immediately regardless of effective_from, and
+    // find_active ignores the column entirely — there is no scheduling
+    // mechanism here, so a date after "today" would be silently treated
+    // as effective now, not deferred as the date implies.
+    let result = pricing_params::set_active(
+        &pool,
+        &owner,
+        NewPricingParameters {
+            effective_from: NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(),
+            ..base_params()
+        },
+        reference_date(),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(DomainError::InvalidArgument { field: "effective_from", .. })
+    ));
 }
 
 #[tokio::test]
@@ -51,6 +82,7 @@ async fn rejects_a_negative_tax_percent() {
         &pool,
         &owner,
         NewPricingParameters { tax_percent: dec!(-1), ..base_params() },
+        reference_date(),
     )
     .await;
     assert!(matches!(result, Err(DomainError::InvalidPercentage { field: "tax_percent", .. })));
@@ -65,6 +97,7 @@ async fn rejects_a_default_loss_percent_of_100_or_more() {
         &pool,
         &owner,
         NewPricingParameters { default_loss_percent: dec!(100), ..base_params() },
+        reference_date(),
     )
     .await;
     assert!(matches!(
@@ -82,6 +115,7 @@ async fn rejects_a_non_positive_estimated_sales_volume() {
         &pool,
         &owner,
         NewPricingParameters { estimated_monthly_sales_qty: dec!(0), ..base_params() },
+        reference_date(),
     )
     .await;
     assert!(matches!(result, Err(DomainError::NonPositiveQuantity { .. })));
@@ -100,6 +134,7 @@ async fn rejects_a_tax_plus_margin_total_that_cannot_yield_a_price() {
             target_margin_percent: dec!(50),
             ..base_params()
         },
+        reference_date(),
     )
     .await;
     assert!(matches!(result, Err(DomainError::UnachievableMargin { .. })));
@@ -117,6 +152,7 @@ async fn rejects_an_unknown_default_payment_method() {
             default_payment_method_id: Some(999_999),
             ..base_params()
         },
+        reference_date(),
     )
     .await;
     assert!(matches!(result, Err(DomainError::PaymentMethodNotFound { .. })));
@@ -146,6 +182,7 @@ async fn rejects_a_deactivated_default_payment_method() {
             default_payment_method_id: Some(pix_id),
             ..base_params()
         },
+        reference_date(),
     )
     .await;
     assert!(matches!(result, Err(DomainError::PaymentMethodNotFound { .. })));

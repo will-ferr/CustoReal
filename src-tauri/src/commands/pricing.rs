@@ -130,6 +130,7 @@ pub async fn set_pricing_parameters(
             default_payment_method_id: payload.default_payment_method_id,
             effective_from,
         },
+        chrono::Local::now().date_naive(),
     )
     .await?;
 
