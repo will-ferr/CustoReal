@@ -6,9 +6,16 @@ import { Estoque } from "./pages/Estoque";
 import { Items } from "./pages/Items";
 import { Login } from "./pages/Login";
 import { Pricing } from "./pages/Pricing";
-import { canAdjustStockManually, canViewFinancials, errorMessage, type User } from "./types";
+import { Venda } from "./pages/Venda";
+import {
+  canAdjustStockManually,
+  canCancelSale,
+  canViewFinancials,
+  errorMessage,
+  type User,
+} from "./types";
 
-type Tab = "items" | "estoque" | "pricing";
+type Tab = "venda" | "items" | "estoque" | "pricing";
 
 type Screen =
   | { kind: "loading" }
@@ -19,7 +26,7 @@ type Screen =
 
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
-  const [tab, setTab] = useState<Tab>("items");
+  const [tab, setTab] = useState<Tab>("venda");
 
   const resolveInitialScreen = useCallback(async () => {
     setScreen({ kind: "loading" });
@@ -106,7 +113,8 @@ export function App() {
     case "authenticated": {
       const canSeeFinancials = canViewFinancials(screen.user.role);
       const canAdjustStock = canAdjustStockManually(screen.user.role);
-      const activeTab = tab === "pricing" && !canSeeFinancials ? "items" : tab;
+      const canCancel = canCancelSale(screen.user.role);
+      const activeTab = tab === "pricing" && !canSeeFinancials ? "venda" : tab;
 
       return (
         <div className="app-shell">
@@ -114,6 +122,12 @@ export function App() {
             <div className="app-header-left">
               <strong>CustoReal</strong>
               <nav className="app-nav">
+                <button
+                  className={activeTab === "venda" ? "nav-tab active" : "nav-tab"}
+                  onClick={() => setTab("venda")}
+                >
+                  Venda
+                </button>
                 <button
                   className={activeTab === "items" ? "nav-tab active" : "nav-tab"}
                   onClick={() => setTab("items")}
@@ -146,6 +160,7 @@ export function App() {
             </div>
           </header>
           <main className="app-body">
+            {activeTab === "venda" && <Venda canCancelSale={canCancel} />}
             {activeTab === "items" && <Items canViewFinancials={canSeeFinancials} />}
             {activeTab === "estoque" && (
               <Estoque canAdjustStockManually={canAdjustStock} canViewFinancials={canSeeFinancials} />

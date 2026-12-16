@@ -9,11 +9,14 @@ import type {
   ItemType,
   NewFixedCostInput,
   NewItemInput,
+  NewSaleInput,
   PaymentMethod,
   PriceCalculation,
   PricingParameters,
   ReceivePurchaseInput,
   Role,
+  SaleOrderSummary,
+  SaleReceipt,
   SetPricingParametersInput,
   StockMovement,
   Unit,
@@ -86,4 +89,9 @@ export const api = {
   listStockMovements: (itemId: string) =>
     call<StockMovement[]>("list_stock_movements", { itemId }),
   listOpenLots: (itemId: string) => call<ItemLot[]>("list_open_lots", { itemId }),
+  findItemByBarcode: (barcode: string) => call<Item | null>("find_item_by_barcode", { barcode }),
+  finalizeSale: (payload: NewSaleInput) => call<SaleReceipt>("finalize_sale", { payload }),
+  cancelSale: (orderId: string, reason: string) =>
+    call<void>("cancel_sale", { orderId, reason }),
+  listRecentSales: () => call<SaleOrderSummary[]>("list_recent_sales"),
 };

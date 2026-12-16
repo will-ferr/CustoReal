@@ -152,6 +152,10 @@ fn main() {
             commands::stock::adjust_inventory,
             commands::stock::list_stock_movements,
             commands::stock::list_open_lots,
+            commands::items::find_item_by_barcode,
+            commands::sale::finalize_sale,
+            commands::sale::cancel_sale,
+            commands::sale::list_recent_sales,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the CustoReal application");

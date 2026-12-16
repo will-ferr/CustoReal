@@ -5,6 +5,7 @@ use custoreal_domain::models::payment_method::PaymentMethod;
 use custoreal_domain::models::pricing_params::PricingParameters;
 use custoreal_domain::models::unit::UnitOfMeasure;
 use custoreal_domain::pricing::RecommendedPriceResult;
+use custoreal_domain::sale::{SaleOrderSummary, SaleReceipt, SaleReceiptLine};
 use custoreal_domain::stock::{ItemLot, StockMovement};
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -290,6 +291,78 @@ impl ItemLotDto {
             expiry_date: lot.expiry_date.map(|date| date.format("%Y-%m-%d").to_string()),
             quantity: money(lot.quantity),
             unit_cost: can_view_costs.then(|| money(lot.unit_cost)),
+        }
+    }
+}
+
+/// One line of a finalized sale's receipt. `unitPrice`/`totalPrice` are the
+/// item's own practiced sale price — not cost/margin data — so unlike
+/// `StockMovementDto`/`ItemLotDto` there is nothing here to redact for a
+/// role without `Action::ViewFinancialReports`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaleReceiptLineDto {
+    pub item_id: String,
+    pub item_name: String,
+    pub quantity: String,
+    pub unit_price: String,
+    pub total_price: String,
+}
+
+impl From<&SaleReceiptLine> for SaleReceiptLineDto {
+    fn from(line: &SaleReceiptLine) -> Self {
+        SaleReceiptLineDto {
+            item_id: line.item_id.clone(),
+            item_name: line.item_name.clone(),
+            quantity: money(line.quantity),
+            unit_price: money(line.unit_price),
+            total_price: money(line.total_price),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaleReceiptDto {
+    pub order_id: String,
+    pub total_amount: String,
+    pub payment_method_id: Option<i64>,
+    pub lines: Vec<SaleReceiptLineDto>,
+}
+
+impl From<SaleReceipt> for SaleReceiptDto {
+    fn from(receipt: SaleReceipt) -> Self {
+        SaleReceiptDto {
+            order_id: receipt.order_id,
+            total_amount: money(receipt.total_amount),
+            payment_method_id: receipt.payment_method_id,
+            lines: receipt.lines.iter().map(SaleReceiptLineDto::from).collect(),
+        }
+    }
+}
+
+/// One row of the till's own order history — see `sale::list_recent`'s
+/// own doc comment on why `total_amount` needs no redaction here either.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaleOrderSummaryDto {
+    pub id: String,
+    pub status: String,
+    pub total_amount: String,
+    pub payment_method_name: Option<String>,
+    pub opened_by_username: Option<String>,
+    pub opened_at: String,
+}
+
+impl From<&SaleOrderSummary> for SaleOrderSummaryDto {
+    fn from(order: &SaleOrderSummary) -> Self {
+        SaleOrderSummaryDto {
+            id: order.id.clone(),
+            status: order.status.clone(),
+            total_amount: money(order.total_amount),
+            payment_method_name: order.payment_method_name.clone(),
+            opened_by_username: order.opened_by_username.clone(),
+            opened_at: order.opened_at.clone(),
         }
     }
 }

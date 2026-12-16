@@ -22,6 +22,20 @@ fn parse_item_type_filter(item_type: Option<String>) -> AppResult<Option<item::I
         .transpose()
 }
 
+/// Used by the frente de venda screen's barcode entry — a scanner is just a
+/// fast way to type digits followed by Enter, so this is the same lookup a
+/// manual barcode field would need.
+#[tauri::command]
+pub async fn find_item_by_barcode(
+    state: State<'_, AppState>,
+    barcode: String,
+) -> AppResult<Option<ItemDto>> {
+    let actor = require_session(&state).await?;
+
+    let found = item::find_by_barcode(&state.pool, &barcode).await?;
+    Ok(found.map(|item| ItemDto::for_actor(&item, &actor)))
+}
+
 #[tauri::command]
 pub async fn list_items(
     state: State<'_, AppState>,

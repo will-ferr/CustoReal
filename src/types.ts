@@ -32,6 +32,14 @@ export function canAdjustStockManually(role: Role): boolean {
   return role === "dono" || role === "gerente";
 }
 
+/** Same UI-convenience caveat as [[canViewFinancials]] — mirrors
+ * Action::CancelSale's Dono/Gerente-only allowance. Voiding a finalized
+ * sale always re-checks this on the backend regardless of whether the
+ * button was shown. */
+export function canCancelSale(role: Role): boolean {
+  return role === "dono" || role === "gerente";
+}
+
 // AppError serializes via serde's adjacently-tagged representation
 // (#[serde(tag = "code", content = "message")]): every variant carries both
 // keys, so a payload-less variant like NotAuthenticated still serializes
@@ -245,4 +253,42 @@ export interface PriceCalculation {
    * to simulate a margin against. */
   realMarginPercent: DecimalString | null;
   warnings: string[];
+}
+
+/** Mirrors src-tauri/src/commands/sale.rs::SaleLinePayload. */
+export interface SaleLineInput {
+  itemId: string;
+  quantity: DecimalString;
+}
+
+/** Mirrors src-tauri/src/commands/sale.rs::NewSalePayload. */
+export interface NewSaleInput {
+  lines: SaleLineInput[];
+  paymentMethodId: number | null;
+}
+
+export interface SaleReceiptLine {
+  itemId: string;
+  itemName: string;
+  quantity: DecimalString;
+  unitPrice: DecimalString;
+  totalPrice: DecimalString;
+}
+
+export interface SaleReceipt {
+  orderId: string;
+  totalAmount: DecimalString;
+  paymentMethodId: number | null;
+  lines: SaleReceiptLine[];
+}
+
+export type SaleOrderStatus = "aberto" | "finalizado" | "cancelado";
+
+export interface SaleOrderSummary {
+  id: string;
+  status: SaleOrderStatus;
+  totalAmount: DecimalString;
+  paymentMethodName: string | null;
+  openedByUsername: string | null;
+  openedAt: string;
 }
