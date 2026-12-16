@@ -37,3 +37,18 @@ export function formatQuantity(value: DecimalString): string {
 export function toInputDecimal(value: DecimalString): string {
   return value.replace(".", ",");
 }
+
+/** Today's date as YYYY-MM-DD in the machine's local timezone — NOT
+ * `new Date().toISOString().slice(0, 10)`, which is UTC and in Brazil
+ * (UTC-3) rolls over to "tomorrow" for the last three hours of every day.
+ * Any form defaulting an `effective_from`-style field must use this: the
+ * backend validates such dates against its own `Local::now().date_naive()`,
+ * so a UTC "tomorrow" default would get rejected as a future date (or,
+ * for a fixed cost, silently miss today's price calculation) during
+ * exactly that window. */
+export function localTodayIso(): string {
+  const d = new Date();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${month}-${day}`;
+}

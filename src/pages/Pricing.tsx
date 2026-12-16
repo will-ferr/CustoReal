@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api, CommandError } from "../lib/api";
-import { formatCurrency, formatQuantity, toInputDecimal } from "../lib/format";
+import { formatCurrency, formatQuantity, localTodayIso, toInputDecimal } from "../lib/format";
 import {
   errorMessage,
   FIXED_COST_CATEGORY_LABELS,
@@ -24,15 +24,11 @@ interface NewCostForm {
   effectiveFrom: string;
 }
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 const EMPTY_COST_FORM: NewCostForm = {
   name: "",
   category: "aluguel",
   monthlyAmount: "0",
-  effectiveFrom: todayIso(),
+  effectiveFrom: localTodayIso(),
 };
 
 interface ParamsForm {
@@ -50,7 +46,7 @@ const EMPTY_PARAMS_FORM: ParamsForm = {
   targetMarginPercent: "0",
   estimatedMonthlySalesQty: "1",
   defaultPaymentMethodId: "",
-  effectiveFrom: todayIso(),
+  effectiveFrom: localTodayIso(),
 };
 
 export function Pricing() {
@@ -90,7 +86,7 @@ export function Pricing() {
               targetMarginPercent: toInputDecimal(paramsResult.targetMarginPercent),
               estimatedMonthlySalesQty: toInputDecimal(paramsResult.estimatedMonthlySalesQty),
               defaultPaymentMethodId: paramsResult.defaultPaymentMethodId?.toString() ?? "",
-              effectiveFrom: todayIso(),
+              effectiveFrom: localTodayIso(),
             }
           : { ...EMPTY_PARAMS_FORM },
       );
@@ -117,7 +113,7 @@ export function Pricing() {
         effectiveFrom: costForm.effectiveFrom,
       });
       setShowCostForm(false);
-      setCostForm({ ...EMPTY_COST_FORM, effectiveFrom: todayIso() });
+      setCostForm({ ...EMPTY_COST_FORM, effectiveFrom: localTodayIso() });
       await load();
     } catch (err) {
       setCostFormError(messageFor(err));
