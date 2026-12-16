@@ -76,3 +76,41 @@ export function formatDate(isoDate: string): string {
   const [, year, month, day] = match;
   return `${day}/${month}/${year}`;
 }
+
+/** The mirror of `toInputDecimal`: parses a value the user typed (comma
+ * decimal, plain dot decimal, or a fully-grouped pt-BR amount like
+ * "1.234,56") into a `number`, for client-side preview math only — e.g. a
+ * cart line's running subtotal. The string the user actually typed is
+ * still what's sent to a command; this never replaces that; a command
+ * rejection still comes from the backend's own `parse_user_input`, which
+ * this only mirrors closely enough that the preview doesn't disagree with
+ * it. `Number("1,5")` is `NaN` (comma isn't a JS decimal separator), which
+ * would otherwise make a mid-sale weight entry silently price as R$0,00
+ * instead of surfacing as invalid. Returns `null` (never `NaN`) on
+ * anything unparseable, including the same bare-dot/three-digit ambiguity
+ * `parse_user_input` rejects (e.g. "1.234" — thousands grouping or a
+ * fraction?), so a caller can show "quantidade inválida" instead of
+ * silently computing a zero. */
+export function parseInputDecimal(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let normalized: string;
+  if (trimmed.includes(",")) {
+    // Comma is the decimal separator; a dot present alongside it is
+    // thousands grouping (e.g. "1.234,56") and gets stripped.
+    normalized = trimmed.replace(/\./g, "").replace(",", ".");
+  } else if (trimmed.includes(".")) {
+    const [integerPart, fractionPart = ""] = trimmed.split(".");
+    const isAmbiguousThousands =
+      fractionPart.length === 3 && integerPart !== "" && integerPart !== "0" && integerPart !== "-0";
+    if (isAmbiguousThousands) return null;
+    normalized = trimmed;
+  } else {
+    normalized = trimmed;
+  }
+
+  if (!/^-?\d+(\.\d+)?$/.test(normalized)) return null;
+  const value = Number(normalized);
+  return Number.isNaN(value) ? null : value;
+}

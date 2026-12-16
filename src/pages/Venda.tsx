@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 
 import { api, CommandError } from "../lib/api";
-import { formatCurrency, formatDateTime, formatQuantity } from "../lib/format";
+import { formatCurrency, formatDateTime, formatQuantity, parseInputDecimal } from "../lib/format";
 import {
   errorMessage,
   type Item,
@@ -14,7 +14,7 @@ function messageFor(err: unknown): string {
   return err instanceof CommandError ? errorMessage(err.appError) : "Erro inesperado.";
 }
 
-interface CartLine {
+export interface CartLine {
   item: Item;
   quantity: string;
 }
@@ -25,9 +25,25 @@ interface VendaProps {
    * cancel_sale re-checks this on the backend regardless of whether the
    * button is shown. */
   canCancelSale: boolean;
+  /** The cart and chosen payment method live in App, not here — a forced
+   * re-login (15-minute idle session timeout) swaps the whole screen to
+   * <Login>, unmounting this component, and a cashier mid-sale (a
+   * customer standing there, items already scanned) must not lose that
+   * work just because nobody touched a command for 15 minutes. See
+   * App.tsx's own vendaCart/vendaPaymentMethodId state. */
+  cart: CartLine[];
+  onCartChange: Dispatch<SetStateAction<CartLine[]>>;
+  paymentMethodId: string;
+  onPaymentMethodIdChange: Dispatch<SetStateAction<string>>;
 }
 
-export function Venda({ canCancelSale }: VendaProps) {
+export function Venda({
+  canCancelSale,
+  cart,
+  onCartChange: setCart,
+  paymentMethodId,
+  onPaymentMethodIdChange: setPaymentMethodId,
+}: VendaProps) {
   const [items, setItems] = useState<Item[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [recentSales, setRecentSales] = useState<SaleOrderSummary[]>([]);
@@ -37,9 +53,6 @@ export function Venda({ canCancelSale }: VendaProps) {
   const [barcode, setBarcode] = useState("");
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
   const [manualItemId, setManualItemId] = useState("");
-
-  const [cart, setCart] = useState<CartLine[]>([]);
-  const [paymentMethodId, setPaymentMethodId] = useState("");
 
   const [finalizing, setFinalizing] = useState(false);
   const [finalizeError, setFinalizeError] = useState<string | null>(null);
@@ -73,17 +86,35 @@ export function Venda({ canCancelSale }: VendaProps) {
     void load();
   }, [load]);
 
-  function addToCart(item: Item) {
+  /** `null` means "can't price this line right now" — either the item has
+   * no sale price set yet (ItemWithoutPrice on the backend) or the typed
+   * quantity doesn't parse, distinct from a legitimate zero so the row can
+   * show "—"/an error instead of a silently wrong R$ 0,00. */
+  function cartSubtotal(line: CartLine): number | null {
+    const price = parseInputDecimal(line.item.salePrice);
+    const qty = parseInputDecimal(line.quantity);
+    if (price === null || price <= 0 || qty === null) return null;
+    // Rounded per line before summing, same order of operations as the
+    // backend (round each line, then add) — summing unrounded floats
+    // first can land the displayed total a cent off from the receipt.
+    return Math.round(price * qty * 100) / 100;
+  }
+
+  function addToCart(item: Item): string | null {
+    if (Number(item.salePrice) <= 0) {
+      return `"${item.name}" ainda não tem preço de venda definido.`;
+    }
     setCart((current) => {
       const existing = current.find((line) => line.item.id === item.id);
       if (existing) {
-        const nextQty = (Number(existing.quantity) || 0) + 1;
+        const currentQty = parseInputDecimal(existing.quantity) ?? 0;
         return current.map((line) =>
-          line.item.id === item.id ? { ...line, quantity: String(nextQty) } : line,
+          line.item.id === item.id ? { ...line, quantity: String(currentQty + 1) } : line,
         );
       }
       return [...current, { item, quantity: "1" }];
     });
+    return null;
   }
 
   async function submitBarcode(event: React.FormEvent) {
@@ -97,7 +128,11 @@ export function Venda({ canCancelSale }: VendaProps) {
         setBarcodeError("Nenhum item ativo encontrado para esse código de barras.");
         return;
       }
-      addToCart(found);
+      const rejection = addToCart(found);
+      if (rejection) {
+        setBarcodeError(rejection);
+        return;
+      }
       setBarcode("");
     } catch (err) {
       setBarcodeError(messageFor(err));
@@ -107,7 +142,9 @@ export function Venda({ canCancelSale }: VendaProps) {
   function addManualItem() {
     const item = items.find((candidate) => candidate.id === manualItemId);
     if (!item) return;
-    addToCart(item);
+    const rejection = addToCart(item);
+    setBarcodeError(rejection);
+    if (rejection) return;
     setManualItemId("");
   }
 
@@ -119,19 +156,17 @@ export function Venda({ canCancelSale }: VendaProps) {
     setCart((current) => current.filter((line) => line.item.id !== itemId));
   }
 
-  function cartSubtotal(line: CartLine): number {
-    const price = Number(line.item.salePrice);
-    const qty = Number(line.quantity);
-    if (Number.isNaN(price) || Number.isNaN(qty)) return 0;
-    return price * qty;
-  }
-
-  const cartTotal = cart.reduce((sum, line) => sum + cartSubtotal(line), 0);
+  const cartHasInvalidLine = cart.some((line) => cartSubtotal(line) === null);
+  const cartTotal = cart.reduce((sum, line) => sum + (cartSubtotal(line) ?? 0), 0);
 
   async function finalizeSale() {
     setFinalizeError(null);
     if (cart.length === 0) {
       setFinalizeError("Adicione ao menos um item à venda.");
+      return;
+    }
+    if (cartHasInvalidLine) {
+      setFinalizeError("Corrija as quantidades inválidas no carrinho antes de finalizar.");
       return;
     }
     setFinalizing(true);
@@ -206,8 +241,9 @@ export function Venda({ canCancelSale }: VendaProps) {
             >
               <option value="">Selecione um item</option>
               {items.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name} — {formatCurrency(item.salePrice)}
+                <option key={item.id} value={item.id} disabled={Number(item.salePrice) <= 0}>
+                  {item.name} —{" "}
+                  {Number(item.salePrice) <= 0 ? "sem preço definido" : formatCurrency(item.salePrice)}
                 </option>
               ))}
             </select>
@@ -236,26 +272,35 @@ export function Venda({ canCancelSale }: VendaProps) {
             </tr>
           </thead>
           <tbody>
-            {cart.map((line) => (
-              <tr key={line.item.id}>
-                <td>{line.item.name}</td>
-                <td>
-                  <input
-                    value={line.quantity}
-                    onChange={(e) => updateQuantity(line.item.id, e.target.value)}
-                    inputMode="decimal"
-                    style={{ width: "6rem" }}
-                  />
-                </td>
-                <td>{formatCurrency(line.item.salePrice)}</td>
-                <td>{cartSubtotal(line).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</td>
-                <td className="row-actions">
-                  <button className="link" onClick={() => removeLine(line.item.id)}>
-                    Remover
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {cart.map((line) => {
+              const subtotal = cartSubtotal(line);
+              return (
+                <tr key={line.item.id}>
+                  <td>{line.item.name}</td>
+                  <td>
+                    <input
+                      value={line.quantity}
+                      onChange={(e) => updateQuantity(line.item.id, e.target.value)}
+                      inputMode="decimal"
+                      style={{ width: "6rem" }}
+                    />
+                  </td>
+                  <td>{formatCurrency(line.item.salePrice)}</td>
+                  <td>
+                    {subtotal === null ? (
+                      <span className="text-danger">quantidade inválida</span>
+                    ) : (
+                      subtotal.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
+                    )}
+                  </td>
+                  <td className="row-actions">
+                    <button className="link" onClick={() => removeLine(line.item.id)}>
+                      Remover
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
             {cart.length === 0 && (
               <tr>
                 <td colSpan={5}>Carrinho vazio — bipe um código de barras ou escolha um item.</td>
@@ -287,7 +332,7 @@ export function Venda({ canCancelSale }: VendaProps) {
           <button
             type="button"
             className="primary"
-            disabled={finalizing || cart.length === 0}
+            disabled={finalizing || cart.length === 0 || cartHasInvalidLine}
             onClick={() => void finalizeSale()}
           >
             {finalizing ? "Finalizando..." : "Finalizar venda"}

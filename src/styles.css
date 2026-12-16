@@ -115,6 +115,10 @@ button.primary:disabled {
   cursor: not-allowed;
 }
 
+.text-danger {
+  color: var(--danger);
+}
+
 .error-message {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);

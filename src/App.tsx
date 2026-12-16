@@ -6,7 +6,7 @@ import { Estoque } from "./pages/Estoque";
 import { Items } from "./pages/Items";
 import { Login } from "./pages/Login";
 import { Pricing } from "./pages/Pricing";
-import { Venda } from "./pages/Venda";
+import { Venda, type CartLine } from "./pages/Venda";
 import {
   canAdjustStockManually,
   canCancelSale,
@@ -27,6 +27,18 @@ type Screen =
 export function App() {
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
   const [tab, setTab] = useState<Tab>("venda");
+
+  // Lifted out of <Venda> itself: a forced re-login (15-minute idle
+  // session timeout) swaps this whole switch to the "login" case, which
+  // unmounts <Venda> and would otherwise discard a cart mid-sale. Living
+  // here, in a component that is never itself unmounted by a screen
+  // change, lets the cashier log back in and find the same cart —
+  // possibly under a different login, which is fine: whoever finalizes a
+  // sale is who it's recorded against, and nothing in a cart (item names,
+  // quantities, the item's already-public sale price) is cost/margin data
+  // that a different role shouldn't see.
+  const [vendaCart, setVendaCart] = useState<CartLine[]>([]);
+  const [vendaPaymentMethodId, setVendaPaymentMethodId] = useState("");
 
   const resolveInitialScreen = useCallback(async () => {
     setScreen({ kind: "loading" });
@@ -160,7 +172,15 @@ export function App() {
             </div>
           </header>
           <main className="app-body">
-            {activeTab === "venda" && <Venda canCancelSale={canCancel} />}
+            {activeTab === "venda" && (
+              <Venda
+                canCancelSale={canCancel}
+                cart={vendaCart}
+                onCartChange={setVendaCart}
+                paymentMethodId={vendaPaymentMethodId}
+                onPaymentMethodIdChange={setVendaPaymentMethodId}
+              />
+            )}
             {activeTab === "items" && <Items canViewFinancials={canSeeFinancials} />}
             {activeTab === "estoque" && (
               <Estoque canAdjustStockManually={canAdjustStock} canViewFinancials={canSeeFinancials} />
