@@ -8,14 +8,13 @@
 //! `finalizado` in one call, which is all a till needs — nothing here
 //! holds a cart across multiple round-trips to the database.
 
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
-use crate::models::payment_method;
 use crate::money::{parse_decimal, to_text};
 use crate::stock::{self, SaleRequest};
 
@@ -69,16 +68,27 @@ pub async fn finalize_sale(
             return Err(DomainError::NonPositiveQuantity { value: line.quantity });
         }
     }
-    if let Some(payment_method_id) = req.payment_method_id {
-        // Resolves existence + active in one call; the fee itself isn't
-        // needed here (it only matters for the pricing engine's own
-        // recommendation, not for ringing up a sale at the price already
-        // set) — reused purely for its validation side effect.
-        payment_method::fee_percent(pool, payment_method_id).await?;
-    }
 
     let order_id = Uuid::new_v4().to_string();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+    if let Some(payment_method_id) = req.payment_method_id {
+        // Checked again here, inside the lock this transaction holds, not
+        // just before it: validating against `pool` before BEGIN IMMEDIATE
+        // would leave a window where someone deactivates the payment
+        // method between that check and this transaction's commit, and
+        // the sale would still record it. payment_method::fee_percent
+        // can't be reused here — it takes `&SqlitePool`, not this open
+        // transaction — so its existence+active check is inlined.
+        let active: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM payment_methods WHERE id = ? AND active = 1")
+                .bind(payment_method_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if active.is_none() {
+            return Err(DomainError::PaymentMethodNotFound { payment_method_id });
+        }
+    }
 
     // Inserted before any line: sale_order_items.sale_order_id is a
     // foreign key against this row, so the parent must exist first.
@@ -114,7 +124,20 @@ pub async fn finalize_sale(
         }
 
         let unit_price = parse_decimal("item.sale_price", &sale_price_raw)?;
-        let total_price = (unit_price * line.quantity).round_dp(2);
+        if unit_price <= Decimal::ZERO {
+            return Err(DomainError::ItemWithoutPrice { item_name });
+        }
+        // Commercial rounding (nearest, ties away from zero) — not the
+        // Decimal default (nearest, ties to even), which would round an
+        // exact half-cent sale down as often as up, and not the cost-side
+        // "always toward positive infinity" convention used elsewhere in
+        // this codebase, which would round every non-exact value up and
+        // overcharge. A sale by weight landing on exactly half a cent
+        // (0.350kg * R$12,90 = R$4,515) must round to R$4,52, matching
+        // what a scale/till display would show; this is what the customer
+        // is actually charged, not an internal cost figure.
+        let total_price =
+            (unit_price * line.quantity).round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
         total_amount += total_price;
 
         stock::sell_item_tx(

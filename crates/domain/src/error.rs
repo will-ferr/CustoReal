@@ -149,6 +149,9 @@ pub enum DomainError {
 
     #[error("venda {order_id} não encontrada")]
     SaleOrderNotFound { order_id: String },
+
+    #[error("item '{item_name}' ainda não tem preço de venda definido")]
+    ItemWithoutPrice { item_name: String },
 }
 
 pub type DomainResult<T> = Result<T, DomainError>;

@@ -258,6 +258,61 @@ async fn finalize_sale_rejects_an_inactive_item() {
 }
 
 #[tokio::test]
+async fn finalize_sale_rejects_an_item_with_no_price_set() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let un = unit::find_by_code(&pool, "UN").await.unwrap().unwrap().id;
+
+    // sale_price is left at its schema default of '0' — never set.
+    let soda = create_item(&pool, &owner, "Refrigerante", item::ItemType::Revenda, un, true).await;
+    receive(&pool, &owner, &soda.id, dec!(10), dec!(2)).await;
+
+    let result = sale::finalize_sale(
+        &pool,
+        &owner,
+        NewSaleRequest {
+            lines: vec![SaleLineRequest { item_id: soda.id.clone(), quantity: dec!(1) }],
+            payment_method_id: None,
+        },
+    )
+    .await;
+
+    assert!(matches!(result, Err(DomainError::ItemWithoutPrice { .. })));
+    let unchanged = item::find_by_id(&pool, &soda.id).await.unwrap().unwrap();
+    assert_eq!(unchanged.current_stock_qty, dec!(10), "a free sale must not be recorded");
+}
+
+#[tokio::test]
+async fn finalize_sale_rounds_the_total_commercially_not_to_even() {
+    let pool = db::connect_in_memory().await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let kg = unit::find_by_code(&pool, "KG").await.unwrap().unwrap().id;
+
+    let cheese = create_item(&pool, &owner, "Queijo", item::ItemType::Revenda, kg, true).await;
+    receive(&pool, &owner, &cheese.id, dec!(10), dec!(5)).await;
+    set_sale_price(&pool, &cheese.id, dec!(1)).await;
+
+    // 1 * 4.525 = 4.525 exactly, a genuine tie between 4.52 and 4.53.
+    // Decimal's own default rounding (nearest, ties to even) would pick
+    // 4.52 here (the even last digit) — commercial rounding (ties away
+    // from zero) must pick 4.53 instead, so this specifically catches a
+    // regression back to the Decimal default.
+    let receipt = sale::finalize_sale(
+        &pool,
+        &owner,
+        NewSaleRequest {
+            lines: vec![SaleLineRequest { item_id: cheese.id.clone(), quantity: dec!(4.525) }],
+            payment_method_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(receipt.lines[0].total_price, dec!(4.53));
+    assert_eq!(receipt.total_amount, dec!(4.53));
+}
+
+#[tokio::test]
 async fn finalize_sale_rejects_an_unknown_payment_method() {
     let pool = db::connect_in_memory().await.unwrap();
     let owner = bootstrap(&pool).await;
