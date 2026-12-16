@@ -139,6 +139,14 @@ fn main() {
             commands::items::create_item,
             commands::items::update_item,
             commands::items::set_item_active,
+            commands::pricing::list_payment_methods,
+            commands::pricing::list_fixed_costs,
+            commands::pricing::create_fixed_cost,
+            commands::pricing::set_fixed_cost_active,
+            commands::pricing::get_pricing_parameters,
+            commands::pricing::set_pricing_parameters,
+            commands::pricing::calculate_price,
+            commands::pricing::override_item_price,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the CustoReal application");
