@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 
 import { api, CommandError } from "../lib/api";
-import { formatCurrency, formatDateTime, formatQuantity, parseInputDecimal } from "../lib/format";
+import {
+  formatCurrency,
+  formatDateTime,
+  formatQuantity,
+  lineTotalCents,
+  parseInputDecimal,
+  toInputDecimal,
+} from "../lib/format";
 import {
   errorMessage,
   type Item,
@@ -89,15 +96,22 @@ export function Venda({
   /** `null` means "can't price this line right now" — either the item has
    * no sale price set yet (ItemWithoutPrice on the backend) or the typed
    * quantity doesn't parse, distinct from a legitimate zero so the row can
-   * show "—"/an error instead of a silently wrong R$ 0,00. */
-  function cartSubtotal(line: CartLine): number | null {
+   * show "—"/an error instead of a silently wrong R$ 0,00.
+   *
+   * Uses `lineTotalCents` rather than `Number(price) * Number(qty)`: a
+   * float multiply can land a cent off from what finalize_sale actually
+   * charges (12.90 * 0.350 is stored as 4.5149999999999997, not 4.515,
+   * so a naive round lands on R$4,51 instead of R$4,52) — see
+   * `lineTotalCents`'s own doc comment. `salePrice` is passed through
+   * `toInputDecimal` first because it's a backend value, not user-typed
+   * text — without that, a price with an unusual 3-decimal precision
+   * (e.g. "12.555") would hit `lineTotalCents`'s ambiguous-thousands
+   * rejection, which exists for literal user input, not an
+   * already-known-to-be-a-decimal backend string. */
+  function cartLineCents(line: CartLine): bigint | null {
     const price = parseInputDecimal(line.item.salePrice);
-    const qty = parseInputDecimal(line.quantity);
-    if (price === null || price <= 0 || qty === null) return null;
-    // Rounded per line before summing, same order of operations as the
-    // backend (round each line, then add) — summing unrounded floats
-    // first can land the displayed total a cent off from the receipt.
-    return Math.round(price * qty * 100) / 100;
+    if (price === null || price <= 0) return null;
+    return lineTotalCents(toInputDecimal(line.item.salePrice), line.quantity);
   }
 
   function addToCart(item: Item): string | null {
@@ -156,8 +170,12 @@ export function Venda({
     setCart((current) => current.filter((line) => line.item.id !== itemId));
   }
 
-  const cartHasInvalidLine = cart.some((line) => cartSubtotal(line) === null);
-  const cartTotal = cart.reduce((sum, line) => sum + (cartSubtotal(line) ?? 0), 0);
+  const cartHasInvalidLine = cart.some((line) => cartLineCents(line) === null);
+  // Summed as exact integer cents (same order of operations as the
+  // backend: round each line, then add), converted to a float only at
+  // this last step for display — never for arithmetic.
+  const cartTotalCents = cart.reduce((sum, line) => sum + (cartLineCents(line) ?? 0n), 0n);
+  const cartTotal = Number(cartTotalCents) / 100;
 
   async function finalizeSale() {
     setFinalizeError(null);
@@ -273,7 +291,7 @@ export function Venda({
           </thead>
           <tbody>
             {cart.map((line) => {
-              const subtotal = cartSubtotal(line);
+              const cents = cartLineCents(line);
               return (
                 <tr key={line.item.id}>
                   <td>{line.item.name}</td>
@@ -287,10 +305,10 @@ export function Venda({
                   </td>
                   <td>{formatCurrency(line.item.salePrice)}</td>
                   <td>
-                    {subtotal === null ? (
+                    {cents === null ? (
                       <span className="text-danger">quantidade inválida</span>
                     ) : (
-                      subtotal.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
+                      (Number(cents) / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
                     )}
                   </td>
                   <td className="row-actions">
