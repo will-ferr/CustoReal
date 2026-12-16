@@ -1,0 +1,30 @@
+[package]
+name = "custoreal-domain"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "custoreal_domain"
+path = "src/lib.rs"
+
+[features]
+# Exposes db::connect_in_memory, which the application (and a future Tauri
+# shell) has no business calling — only this crate's own tests do, plus the
+# integration tests under tests/, which compile as a separate crate and so
+# need it re-enabled through the self-referential dev-dependency below.
+test-utils = []
+
+[dependencies]
+sqlx = { workspace = true }
+rust_decimal = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+argon2 = { workspace = true }
+
+[dev-dependencies]
+custoreal-domain = { path = ".", features = ["test-utils"] }
+tokio = { workspace = true, features = ["full"] }
+rust_decimal_macros = { workspace = true }
+uuid = { workspace = true }
