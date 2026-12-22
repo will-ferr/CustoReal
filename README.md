@@ -14,11 +14,15 @@ local, sem depender de internet.
 - **Precificação** — custos fixos mensais, parâmetros de venda (imposto,
   perda padrão, margem alvo), cálculo de preço recomendado com
   break-even e simulação de margem.
-- **Frente de venda** — carrinho, código de barras, múltiplas formas de
+- **Frente de venda** — carrinho, código de barras, escolha da forma de
   pagamento, cancelamento de venda com reversão de estoque.
 - **Backup e restauração** — backup manual com retenção automática,
   cópias de segurança antes de cada restauração, auditoria de quem
-  restaurou o quê.
+  restaurou o quê. Os backups ficam em
+  `%APPDATA%\com.custoreal.app\backups`, no mesmo disco do banco —
+  **copie-os periodicamente para um pendrive ou serviço de nuvem**, já
+  que um problema no disco ou no computador leva o banco e os backups
+  locais juntos.
 - **Segurança** — autenticação local com Argon2id, controle de acesso por
   papel (Dono, Gerente, Caixa, Estoque), log de auditoria para
   alterações de preço, ajuste manual de estoque e cancelamentos.
@@ -53,7 +57,7 @@ src/                # Frontend React
 
 ## Pré-requisitos
 
-- [Node.js](https://nodejs.org/) 18+
+- [Node.js](https://nodejs.org/) 20.19+ (ou 22.12+)
 - [Rust](https://rustup.rs/) (edição 2021)
 - No Linux, as bibliotecas de desenvolvimento do WebKitGTK usadas pelo
   Tauri para renderizar a UI:
@@ -78,7 +82,7 @@ hot-reload nos dois lados.
 ## Testes
 
 ```bash
-cargo test --workspace     # suíte de testes do domínio e da camada Tauri
+cargo test --workspace     # suíte de testes do domínio
 cargo clippy --workspace --all-targets
 npx tsc --noEmit           # checagem de tipos do frontend
 ```
