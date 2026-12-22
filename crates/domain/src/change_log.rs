@@ -41,12 +41,22 @@ pub async fn changes_since(pool: &SqlitePool, after: i64, limit: i64) -> DomainR
     Ok(rows)
 }
 
-/// The highest `sequence` recorded so far, or `0` if nothing has ever
+/// The highest `sequence` ever assigned, or `0` if nothing has ever
 /// changed — lets a brand-new sync client start "from now" instead of
 /// replaying every row this database has ever had on its very first run.
+///
+/// Reads `sqlite_sequence` rather than `MAX(sequence)` over `change_log`
+/// itself: once this table is ever pruned (see migration 0003's own
+/// comment on unbounded growth), `MAX(sequence)` over a table that has
+/// since been emptied back out would wrongly answer `0` again, handing
+/// out a sequence number a previous prune cycle already used.
+/// `sqlite_sequence` is SQLite's own record of the highest value an
+/// AUTOINCREMENT column has ever reached, and survives rows being
+/// deleted.
 pub async fn latest_sequence(pool: &SqlitePool) -> DomainResult<i64> {
-    let seq: Option<i64> = sqlx::query_scalar("SELECT MAX(sequence) FROM change_log")
-        .fetch_one(pool)
-        .await?;
+    let seq: Option<i64> =
+        sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'change_log'")
+            .fetch_optional(pool)
+            .await?;
     Ok(seq.unwrap_or(0))
 }
