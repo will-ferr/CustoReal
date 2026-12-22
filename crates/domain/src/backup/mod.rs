@@ -16,8 +16,8 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::SqlitePool;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection, SqlitePool};
 
 use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
@@ -529,16 +529,44 @@ async fn ensure_exclusive_access(current_db_path: &Path) -> DomainResult<()> {
         .filename(current_db_path)
         .busy_timeout(std::time::Duration::from_secs(3));
 
-    let guard_pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+    // A single, dedicated `SqliteConnection` rather than a pool: a pool's
+    // own `close()` is exactly the mechanism whose delayed, asynchronous
+    // teardown this function exists to not depend on in the first place
+    // (see this function's own doc comment) — on Linux that delay is
+    // harmless here since DELETE mode leaves no WAL to race over, but on
+    // Windows a still-lingering handle from it can make restore_file's
+    // own rename fail with access denied instead. A single connection's
+    // `close()` waits for its one worker thread to actually finish
+    // `sqlite3_close()`, with nothing left to be delayed about.
+    let mut conn = sqlx::sqlite::SqliteConnection::connect_with(&options).await?;
 
     let result: DomainResult<()> = async {
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&guard_pool).await?;
-        sqlx::query("PRAGMA journal_mode=DELETE").execute(&guard_pool).await?;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&mut conn).await?;
+
+        // Checked against the row the pragma itself returns, not just the
+        // absence of an error: SQLite's own documentation says a
+        // `journal_mode` switch that can't go through (an open
+        // transaction, a different VFS, possibly other cases in a future
+        // SQLite version) can just silently keep returning the original
+        // mode instead of raising an error. A lock contention failure
+        // (confirmed separately to actually raise "database is locked"
+        // today) would already be caught by the `?` above; this guards
+        // the quieter failure mode too.
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode=DELETE").fetch_one(&mut conn).await?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(DomainError::Io {
+                path: current_db_path.display().to_string(),
+                source: std::io::Error::other(format!(
+                    "não foi possível obter acesso exclusivo ao banco (modo de journal ainda é '{mode}')"
+                )),
+            });
+        }
+
         Ok(())
     }
     .await;
 
-    guard_pool.close().await;
+    let _ = conn.close().await;
     result
 }
 
