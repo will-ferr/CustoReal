@@ -57,7 +57,7 @@ src/                # Frontend React
 
 ## Pré-requisitos
 
-- [Node.js](https://nodejs.org/) 20.19+ (ou 22.12+)
+- [Node.js](https://nodejs.org/) 22.12+ (Node 20 saiu de suporte em abril de 2026)
 - [Rust](https://rustup.rs/) (edição 2021)
 - No Linux, as bibliotecas de desenvolvimento do WebKitGTK usadas pelo
   Tauri para renderizar a UI:
