@@ -316,6 +316,48 @@ async fn restore_backup_as_is_owner_only_and_swaps_content() {
 }
 
 #[tokio::test]
+async fn restore_backup_as_refuses_without_touching_files_while_another_connection_is_open() {
+    let dir = temp_dir("restore-refuses-while-open");
+    let current_path = dir.join("current.db");
+    let backup_path = dir.join("backup.db");
+    let safety_dir = dir.join("pre-restore");
+
+    let current_pool = db::connect(current_path.to_str().unwrap()).await.unwrap();
+    let owner = bootstrap(&current_pool).await;
+    seed_one_item(&current_pool, &owner, "Conteúdo Atual").await;
+    // Deliberately never closed — stands in for `ensure_exclusive_access`'s
+    // own reason for existing: a connection that is still genuinely open
+    // (not just one that was closed but is slow to finish tearing down),
+    // which the caller's own pool.close() can never protect against on
+    // its own.
+
+    let source_pool = db::connect(dir.join("source.db").to_str().unwrap()).await.unwrap();
+    let source_owner = bootstrap(&source_pool).await;
+    seed_one_item(&source_pool, &source_owner, "Conteúdo do Backup").await;
+    backup::create_backup(&source_pool, &backup_path).await.unwrap();
+    source_pool.close().await;
+
+    let result = backup::restore_backup_as(&owner, &current_path, &backup_path, &safety_dir).await;
+    assert!(
+        matches!(result, Err(DomainError::Database(_))),
+        "must refuse while another connection is genuinely still open, not silently proceed: {result:?}"
+    );
+
+    assert_eq!(
+        item_names(&current_pool).await,
+        vec!["Conteúdo Atual".to_string()],
+        "no file may be touched once the exclusivity guard itself fails"
+    );
+    assert!(
+        !safety_dir.is_dir() || std::fs::read_dir(&safety_dir).unwrap().next().is_none(),
+        "no safety copy should be created either, since restore_file must never even run"
+    );
+
+    current_pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn list_backups_orders_by_the_filename_timestamp_not_a_tampered_mtime() {
     let dir = temp_dir("order-by-filename-timestamp");
     let db_path = dir.join("custoreal.db");

@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 
 use crate::auth::{Action, AuthenticatedUser};
@@ -493,10 +493,61 @@ fn list_files_with_prefix(dir: &Path, prefix: &str) -> DomainResult<Vec<BackupIn
     Ok(files)
 }
 
+/// Forces `current_db_path` into a state with no lingering connection and
+/// no `-wal`/`-shm` sidecars before any raw file operation touches it.
+///
+/// `pool.close().await` on the *caller's* pool only guarantees that pool's
+/// own connections are closed — the underlying SQLite connection's own
+/// close-time WAL checkpoint can still be finishing on a background
+/// worker thread for a brief window afterward (confirmed directly while
+/// testing this module — see `backup_tests.rs`'s own comment on
+/// `restoring_from_a_source_with_its_own_wal_sidecar_carries_it_along`).
+/// [`restore_file`]'s precondition is that *nothing* still has
+/// `current_db_path` open; treating a vanished sidecar file as success
+/// (which it already does) only hides the symptom of that window, not
+/// the window itself — a restore could still overwrite the main file (or
+/// silently drop pages a late-finishing checkpoint had just written into
+/// a freshly-restored `-wal`) while that lingering connection is still
+/// live.
+///
+/// Switching a connection's own `journal_mode` to `DELETE` requires
+/// SQLite to take an exclusive lock on the file, which it cannot do while
+/// any other connection — including one only *finishing up* — still has
+/// it open; the connection below blocks on exactly that (up to its own
+/// `busy_timeout`) instead of this function merely guessing the window
+/// has passed. Succeeding means nothing else can still be holding the
+/// file, and (since `DELETE` mode keeps no WAL at all) there is no
+/// `-wal`/`-shm` left for `restore_file` to race with in the first place.
+/// A database that has never been opened yet (a path that doesn't exist)
+/// has nothing to guard against and is skipped entirely.
+async fn ensure_exclusive_access(current_db_path: &Path) -> DomainResult<()> {
+    if !current_db_path.is_file() {
+        return Ok(());
+    }
+
+    let options = SqliteConnectOptions::new()
+        .filename(current_db_path)
+        .busy_timeout(std::time::Duration::from_secs(3));
+
+    let guard_pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+
+    let result: DomainResult<()> = async {
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&guard_pool).await?;
+        sqlx::query("PRAGMA journal_mode=DELETE").execute(&guard_pool).await?;
+        Ok(())
+    }
+    .await;
+
+    guard_pool.close().await;
+    result
+}
+
 /// Validates and restores `backup_path` onto `current_db_path` on the
 /// actor's behalf — requires [`Action::RestoreBackup`]. Same precondition
 /// as [`restore_file`]: the caller must already have closed the connection
-/// pool for `current_db_path`.
+/// pool for `current_db_path`. [`ensure_exclusive_access`] backstops that
+/// precondition rather than trusting it outright — see its own doc
+/// comment for why that trust alone isn't enough.
 ///
 /// Calls the blocking [`restore_file`] directly rather than through
 /// `spawn_blocking` — this crate deliberately has no runtime dependency of
@@ -511,6 +562,7 @@ pub async fn restore_backup_as(
 ) -> DomainResult<PathBuf> {
     actor.role().require(Action::RestoreBackup)?;
     validate_backup(backup_path).await?;
+    ensure_exclusive_access(current_db_path).await?;
     let safety_copy_path = restore_file(current_db_path, backup_path, safety_copy_dir)?;
 
     // Best-effort: a restore that worked must not be reported as failed

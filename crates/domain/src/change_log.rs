@@ -5,6 +5,39 @@
 //! on top of it. Nothing in this module is wired into a Tauri command —
 //! it exists so a future sync client has a tested primitive to build on,
 //! not as a user-facing feature of its own.
+//!
+//! Three things a future sync design will still need to work out, noted
+//! here (not in the migration itself — editing an already-applied
+//! migration file changes the checksum sqlx recorded for it, which makes
+//! every database that already ran it refuse to open) rather than guessed
+//! at now:
+//!   * This table has no pruning yet. A single sale alone already touches
+//!     half a dozen rows across sale_orders/sale_order_items/
+//!     stock_movements/items/item_lots/audit_log — a few hundred sales a
+//!     day adds up to a few hundred thousand `change_log` rows a year,
+//!     all carried in every future backup. Whatever eventually reads this
+//!     table will need its own retention rule (e.g. "delete everything up
+//!     to the sequence the sync server has already confirmed"), not an
+//!     arbitrary row-count cap here that could discard something nobody
+//!     has synced yet.
+//!   * Restoring an older backup rewinds `change_log` (and the
+//!     AUTOINCREMENT counter in `sqlite_sequence`) right along with every
+//!     other table. A sync client holding a cursor past the restored
+//!     point would then see *new* sequence numbers it has already
+//!     processed, now describing entirely different rows. Whatever
+//!     design eventually consumes this table will need its own way to
+//!     detect "this database's history was rewound" — e.g. a
+//!     `db_instance_id` regenerated on every restore (a natural fit for
+//!     `commands::backup::restore_backup`'s already-written
+//!     `restore_marker`) — and fall back to a full resync when it
+//!     changes, rather than trusting the sequence number alone.
+//!   * The four auto-bumping tables' (`users`/`items`/`recipes`/
+//!     `fixed_costs`) update logging only fires when the application
+//!     leaves `updated_at` untouched — see migration 0003's own comment
+//!     on `trg_items_updated_at` and `change_log_tests.rs`'s
+//!     `an_update_that_sets_updated_at_explicitly_is_not_logged_yet` for
+//!     why, and why that's a real (if currently unused) gap an outbox
+//!     can't have forever.
 
 use sqlx::SqlitePool;
 

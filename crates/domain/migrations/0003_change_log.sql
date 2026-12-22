@@ -16,32 +16,6 @@
 -- `sequence` is the cursor: autoincrement guarantees it is strictly
 -- increasing and, per SQLite, never reused even if an old entry is later
 -- pruned — so "everything after sequence N" is a cheap, correct query.
--- (Read it back via `change_log::latest_sequence`, which uses
--- `sqlite_sequence` rather than `MAX(sequence)` for exactly that reason —
--- see its own doc comment.)
---
--- Three things a future sync design will still need to work out, noted
--- here rather than guessed at now:
---   * This table has no pruning yet. A single sale alone already touches
---     half a dozen rows across sale_orders/sale_order_items/
---     stock_movements/items/item_lots/audit_log — a few hundred sales a
---     day adds up to a few hundred thousand change_log rows a year, all
---     carried in every future backup. Whatever eventually reads this
---     table will need its own retention rule (e.g. "delete everything up
---     to the sequence the sync server has already confirmed"), not an
---     arbitrary row-count cap here that could discard something nobody
---     has synced yet.
---   * Restoring an older backup rewinds `change_log` (and the
---     AUTOINCREMENT counter in `sqlite_sequence`) right along with every
---     other table. A sync client holding a cursor past the restored
---     point would then see *new* sequence numbers it has already
---     processed, now describing entirely different rows. Whatever design
---     eventually consumes this table will need its own way to detect
---     "this database's history was rewound" — e.g. a `db_instance_id`
---     regenerated on every restore (a natural fit for
---     `commands::backup::restore_backup`'s already-written
---     `restore_marker`) — and fall back to a full resync when it
---     changes, rather than trusting the sequence number alone.
 CREATE TABLE change_log (
     sequence   INTEGER PRIMARY KEY AUTOINCREMENT,
     table_name TEXT NOT NULL,
@@ -281,20 +255,6 @@ END;
 -- `recursive_triggers = OFF` guarantees a trigger's own nested statement
 -- can never re-fire that same trigger, which is a hard guarantee, unlike
 -- comparing timestamps.
---
--- That same `WHEN NEW.updated_at = OLD.updated_at` guard has a latent gap
--- of its own, left as-is rather than worked around: it assumes the
--- application never sets `updated_at` itself in the same statement as a
--- real column change — true of every call site today (nothing in
--- crates/domain sets it explicitly), but not something this trigger can
--- tell apart from its own nested bump if that ever changes (an importer,
--- or a sync client applying a remote row with its original timestamp).
--- Such an UPDATE would go completely unlogged — exactly the kind of gap
--- an outbox can't have — see `change_log_tests.rs`'s
--- `an_update_that_sets_updated_at_explicitly_is_not_logged_yet` for a
--- test that documents this and is meant to start failing (and get
--- fixed, not have its assertion flipped) the moment something relies on
--- that no longer being true.
 DROP TRIGGER trg_items_updated_at;
 CREATE TRIGGER trg_items_updated_at AFTER UPDATE ON items
 FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at
