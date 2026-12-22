@@ -12,6 +12,20 @@ export function formatCurrency(value: DecimalString): string {
   return parsed.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+/** Renders a byte count (a backup file's size) as "12,3 MB" — display
+ * only, same as `formatCurrency`/`formatQuantity` above. */
+export function formatFileSize(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  const digits = unitIndex === 0 ? 0 : 1;
+  return `${value.toLocaleString("pt-BR", { maximumFractionDigits: digits })} ${units[unitIndex]}`;
+}
+
 /** Same display-only caveat as `formatCurrency`, for a plain quantity
  * (stock counts, recipe amounts) rather than money. */
 export function formatQuantity(value: DecimalString): string {

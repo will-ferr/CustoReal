@@ -40,6 +40,19 @@ export function canCancelSale(role: Role): boolean {
   return role === "dono" || role === "gerente";
 }
 
+/** Same UI-convenience caveat as [[canViewFinancials]] — mirrors
+ * Action::ManageBackups's Dono/Gerente-only allowance. */
+export function canManageBackups(role: Role): boolean {
+  return role === "dono" || role === "gerente";
+}
+
+/** Same UI-convenience caveat as [[canViewFinancials]] — mirrors
+ * Action::RestoreBackup's Dono-only allowance. Restoring always re-checks
+ * this on the backend regardless of whether the button was shown. */
+export function canRestoreBackup(role: Role): boolean {
+  return role === "dono";
+}
+
 // AppError serializes via serde's adjacently-tagged representation
 // (#[serde(tag = "code", content = "message")]): every variant carries both
 // keys, so a payload-less variant like NotAuthenticated still serializes
@@ -291,4 +304,11 @@ export interface SaleOrderSummary {
   paymentMethodName: string | null;
   openedByUsername: string | null;
   openedAt: string;
+}
+
+/** Mirrors src-tauri/src/dto.rs::BackupInfoDto. */
+export interface BackupInfo {
+  fileName: string;
+  createdAt: string;
+  sizeBytes: number;
 }

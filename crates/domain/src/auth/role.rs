@@ -61,6 +61,16 @@ pub enum Action {
     /// describe an item, they switch its stock control off, which is as
     /// consequential as a manual stock adjustment.
     ManageCatalog,
+    /// Creating or listing database backups. Read-only with respect to the
+    /// live data, so it sits with every other Dono/Gerente action rather
+    /// than being reserved for the owner alone.
+    ManageBackups,
+    /// Restoring a backup — overwrites the entire live database, including
+    /// everything written since that backup was taken. Kept owner-only,
+    /// unlike [`Action::ManageBackups`]: a manager mistakenly restoring a
+    /// stale snapshot can erase a whole shift's sales with no recipe-level
+    /// undo, unlike anything else in this enum.
+    RestoreBackup,
 }
 
 impl Action {
@@ -73,6 +83,8 @@ impl Action {
             Action::ManageUsers => "manage_users",
             Action::ViewFinancialReports => "view_financial_reports",
             Action::ManageCatalog => "manage_catalog",
+            Action::ManageBackups => "manage_backups",
+            Action::RestoreBackup => "restore_backup",
         }
     }
 }
@@ -87,7 +99,7 @@ impl Role {
     pub fn allows(self, action: Action) -> bool {
         match self {
             Role::Dono => true,
-            Role::Gerente => !matches!(action, Action::ManageUsers),
+            Role::Gerente => !matches!(action, Action::ManageUsers | Action::RestoreBackup),
             Role::Caixa | Role::Estoque => false,
         }
     }
@@ -120,16 +132,20 @@ mod tests {
             Action::ManageUsers,
             Action::ViewFinancialReports,
             Action::ManageCatalog,
+            Action::ManageBackups,
+            Action::RestoreBackup,
         ] {
             assert!(Role::Dono.allows(action));
         }
     }
 
     #[test]
-    fn manager_can_do_everything_except_manage_users() {
+    fn manager_can_do_everything_except_manage_users_and_restore_backup() {
         assert!(!Role::Gerente.allows(Action::ManageUsers));
+        assert!(!Role::Gerente.allows(Action::RestoreBackup));
         assert!(Role::Gerente.allows(Action::OverridePrice));
         assert!(Role::Gerente.allows(Action::ViewFinancialReports));
+        assert!(Role::Gerente.allows(Action::ManageBackups));
     }
 
     #[test]
@@ -143,6 +159,8 @@ mod tests {
                 Action::ManageUsers,
                 Action::ViewFinancialReports,
                 Action::ManageCatalog,
+                Action::ManageBackups,
+                Action::RestoreBackup,
             ] {
                 assert!(!role.allows(action));
             }

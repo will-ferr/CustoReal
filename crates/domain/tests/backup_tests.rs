@@ -31,6 +31,26 @@ async fn bootstrap(pool: &sqlx::SqlitePool) -> AuthenticatedUser {
     auth::authenticate(pool, "dono", "senha-bem-forte").await.unwrap()
 }
 
+async fn make_actor(
+    pool: &sqlx::SqlitePool,
+    owner: &AuthenticatedUser,
+    username: &str,
+    role: Role,
+) -> AuthenticatedUser {
+    auth::create_user(
+        pool,
+        owner,
+        auth::NewUser {
+            username: username.to_string(),
+            password: "senha-bem-forte".to_string(),
+            role,
+        },
+    )
+    .await
+    .unwrap();
+    auth::authenticate(pool, username, "senha-bem-forte").await.unwrap()
+}
+
 async fn seed_one_item(pool: &sqlx::SqlitePool, actor: &AuthenticatedUser, name: &str) {
     let unit_id = unit::find_by_code(pool, "UN").await.unwrap().unwrap().id;
     item::create(
@@ -202,6 +222,161 @@ async fn scheduled_backup_rejects_a_keep_last_of_zero() {
     assert!(matches!(result, Err(DomainError::InvalidArgument { .. })));
 
     pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn create_backup_as_is_restricted_to_dono_or_gerente() {
+    let dir = temp_dir("create-backup-permission");
+    let db_path = dir.join("custoreal.db");
+    let backups_dir = dir.join("backups");
+
+    let pool = db::connect(db_path.to_str().unwrap()).await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let cashier = make_actor(&pool, &owner, "caixa1", Role::Caixa).await;
+
+    let result = backup::create_backup_as(&pool, &cashier, &backups_dir).await;
+    assert!(matches!(result, Err(DomainError::PermissionDenied { .. })));
+
+    let info = backup::create_backup_as(&pool, &owner, &backups_dir).await.unwrap();
+    assert!(info.file_name.starts_with("custoreal-backup-"));
+    assert!(info.size_bytes > 0);
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn list_backups_returns_newest_first_and_is_restricted() {
+    let dir = temp_dir("list-backups");
+    let db_path = dir.join("custoreal.db");
+    let backups_dir = dir.join("backups");
+
+    let pool = db::connect(db_path.to_str().unwrap()).await.unwrap();
+    let owner = bootstrap(&pool).await;
+    let cashier = make_actor(&pool, &owner, "caixa1", Role::Caixa).await;
+
+    assert!(matches!(
+        backup::list_backups(&cashier, &backups_dir),
+        Err(DomainError::PermissionDenied { .. })
+    ));
+
+    // No backup taken yet — an absent directory is an empty list, not an
+    // error (nobody has used the feature yet on a fresh install).
+    assert_eq!(backup::list_backups(&owner, &backups_dir).unwrap().len(), 0);
+
+    for _ in 0..3 {
+        backup::run_scheduled_backup(&pool, &backups_dir, 10).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let listed = backup::list_backups(&owner, &backups_dir).unwrap();
+    assert_eq!(listed.len(), 3);
+    assert!(listed.windows(2).all(|w| w[0].created_at >= w[1].created_at));
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn restore_backup_as_is_owner_only_and_swaps_content() {
+    let dir = temp_dir("restore-as-permission");
+    let current_path = dir.join("current.db");
+    let backup_path = dir.join("backup.db");
+    let safety_dir = dir.join("pre-restore");
+
+    let current_pool = db::connect(current_path.to_str().unwrap()).await.unwrap();
+    let owner = bootstrap(&current_pool).await;
+    let manager = make_actor(&current_pool, &owner, "gerente1", Role::Gerente).await;
+    seed_one_item(&current_pool, &owner, "Conteúdo Atual").await;
+    current_pool.close().await;
+
+    let source_for_backup_path = dir.join("source-for-backup.db");
+    let source_pool = db::connect(source_for_backup_path.to_str().unwrap()).await.unwrap();
+    let source_owner = bootstrap(&source_pool).await;
+    seed_one_item(&source_pool, &source_owner, "Conteúdo do Backup").await;
+    backup::create_backup(&source_pool, &backup_path).await.unwrap();
+    source_pool.close().await;
+
+    // A manager can create/list backups, but restoring is reserved for the
+    // owner — accidentally wiping a shift's sales with a stale snapshot is
+    // a much bigger blast radius than anything else a manager can do.
+    let denied = backup::restore_backup_as(&manager, &current_path, &backup_path, &safety_dir).await;
+    assert!(matches!(denied, Err(DomainError::PermissionDenied { .. })));
+
+    backup::restore_backup_as(&owner, &current_path, &backup_path, &safety_dir)
+        .await
+        .unwrap();
+
+    let restored_pool = db::connect(current_path.to_str().unwrap()).await.unwrap();
+    assert_eq!(item_names(&restored_pool).await, vec!["Conteúdo do Backup".to_string()]);
+    restored_pool.close().await;
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn list_backups_orders_by_the_filename_timestamp_not_a_tampered_mtime() {
+    let dir = temp_dir("order-by-filename-timestamp");
+    let db_path = dir.join("custoreal.db");
+    let backups_dir = dir.join("backups");
+
+    let pool = db::connect(db_path.to_str().unwrap()).await.unwrap();
+    let owner = bootstrap(&pool).await;
+
+    backup::run_scheduled_backup(&pool, &backups_dir, 10).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let second = backup::run_scheduled_backup(&pool, &backups_dir, 10).await.unwrap();
+
+    // Simulate a copy tool or antivirus scan touching the *older* backup's
+    // mtime after the fact, making it look newer by that measure alone —
+    // the embedded filename timestamp must still win.
+    let far_future = std::time::SystemTime::now() + Duration::from_secs(3600);
+    let first_path = std::fs::read_dir(&backups_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p != &second)
+        .unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&first_path).unwrap();
+    file.set_modified(far_future).unwrap();
+    drop(file);
+
+    let listed = backup::list_backups(&owner, &backups_dir).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].file_name, second.file_name().unwrap().to_str().unwrap());
+
+    pool.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn restoring_repeatedly_prunes_safety_copies_down_to_the_retention_count() {
+    let dir = temp_dir("safety-copy-pruning");
+    let current_path = dir.join("current.db");
+    let backup_path = dir.join("backup.db");
+    let safety_dir = dir.join("pre-restore");
+
+    let current_pool = db::connect(current_path.to_str().unwrap()).await.unwrap();
+    let owner = bootstrap(&current_pool).await;
+    current_pool.close().await;
+
+    let source_pool = db::connect(dir.join("source.db").to_str().unwrap()).await.unwrap();
+    bootstrap(&source_pool).await;
+    backup::create_backup(&source_pool, &backup_path).await.unwrap();
+    source_pool.close().await;
+
+    for _ in 0..(backup::SAFETY_COPY_KEEP_LAST + 3) {
+        backup::restore_backup_as(&owner, &current_path, &backup_path, &safety_dir)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let listed = backup::list_safety_copies(&owner, &safety_dir).unwrap();
+    assert_eq!(listed.len(), backup::SAFETY_COPY_KEEP_LAST);
+    assert!(listed.windows(2).all(|w| w[0].created_at >= w[1].created_at));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

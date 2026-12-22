@@ -115,6 +115,26 @@ button.primary:disabled {
   cursor: not-allowed;
 }
 
+/* Same shape as button.primary, but for an action whose consequence is
+   hard to undo (restoring a backup overwrites every table in the live
+   database) — a plain .primary green reads as "safe to click". */
+button.danger {
+  width: 100%;
+  padding: 11px;
+  border-radius: 6px;
+  border: none;
+  background: var(--danger);
+  color: var(--accent-contrast);
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .text-danger {
   color: var(--danger);
 }
@@ -127,6 +147,14 @@ button.primary:disabled {
   padding: 10px 12px;
   font-size: 0.85rem;
   margin-bottom: 16px;
+}
+
+.global-notice {
+  margin: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .app-shell {
@@ -268,7 +296,8 @@ button.primary:disabled {
   margin-top: 8px;
 }
 
-.form-actions button.primary {
+.form-actions button.primary,
+.form-actions button.danger {
   width: auto;
   padding: 10px 20px;
 }

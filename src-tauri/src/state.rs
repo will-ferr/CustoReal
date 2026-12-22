@@ -42,4 +42,10 @@ pub struct AppState {
     /// that serializing it costs nothing real.
     pub login_gate: Mutex<()>,
     pub login_failures: Mutex<HashMap<String, LoginFailures>>,
+    /// Set once at startup (see `main`) if the *previous* process restarted
+    /// after a restore attempt that failed — `None` in every other case.
+    /// [`crate::commands::backup::take_restore_notice`] hands this to the
+    /// frontend exactly once, then clears it, so refreshing the window
+    /// doesn't keep re-showing a stale failure forever.
+    pub restore_notice: Mutex<Option<String>>,
 }

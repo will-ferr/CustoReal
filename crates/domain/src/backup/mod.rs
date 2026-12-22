@@ -15,11 +15,77 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::SqlitePool;
 
+use crate::auth::{Action, AuthenticatedUser};
 use crate::error::{DomainError, DomainResult};
+
+/// Retention for the manually-triggered backups kept in the app's own
+/// backups folder — generous enough that routine use over months won't
+/// lose anything a store owner cares about, without unbounded disk growth.
+pub const DEFAULT_KEEP_LAST: usize = 30;
+
+/// Retention for the pre-restore safety copies a restore leaves behind.
+/// Much smaller than [`DEFAULT_KEEP_LAST`] — these exist to undo a *recent*
+/// restore mistake, not to be a second backup archive, so a handful is
+/// plenty and keeps a string of restores from quietly filling the disk.
+pub const SAFETY_COPY_KEEP_LAST: usize = 5;
+
+const BACKUP_FILE_PREFIX: &str = "custoreal-backup-";
+const SAFETY_COPY_FILE_PREFIX: &str = "pre-restore-";
+const BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%.3fZ";
+
+/// One backup (or pre-restore safety copy) file as shown in the UI — just
+/// enough to let someone pick which snapshot to restore without opening a
+/// file browser.
+#[derive(Debug, Clone)]
+pub struct BackupInfo {
+    pub file_name: String,
+    pub created_at: DateTime<Utc>,
+    pub size_bytes: u64,
+}
+
+/// Recovers the moment a backup file was actually written from its own
+/// name — both [`run_scheduled_backup`] and [`restore_file`] bake an exact
+/// UTC timestamp into the filename for exactly this purpose. Preferred over
+/// the filesystem's own mtime, which a copy, a sync tool, or antivirus
+/// scanning the folder can silently bump, scrambling "newest first" order
+/// with no fault of the backup itself.
+fn parse_timestamp_from_file_name(file_name: &str) -> Option<DateTime<Utc>> {
+    let stem = file_name
+        .strip_prefix(BACKUP_FILE_PREFIX)
+        .or_else(|| file_name.strip_prefix(SAFETY_COPY_FILE_PREFIX))?
+        .strip_suffix(".db")?;
+    let naive = chrono::NaiveDateTime::parse_from_str(stem, BACKUP_TIMESTAMP_FORMAT).ok()?;
+    Some(DateTime::from_naive_utc_and_offset(naive, Utc))
+}
+
+fn backup_info(path: &Path) -> DomainResult<BackupInfo> {
+    let metadata = std::fs::metadata(path).map_err(|e| io_err(path, e))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| DomainError::InvalidBackupFile {
+            reason: format!("nome de arquivo inválido: {}", path.display()),
+        })?
+        .to_string();
+
+    let created_at = match parse_timestamp_from_file_name(&file_name) {
+        Some(parsed) => parsed,
+        None => {
+            let modified = metadata.modified().map_err(|e| io_err(path, e))?;
+            DateTime::<Utc>::from(modified)
+        }
+    };
+
+    Ok(BackupInfo {
+        file_name,
+        created_at,
+        size_bytes: metadata.len(),
+    })
+}
 
 /// Tables this schema always creates — used to tell "a CustoReal database"
 /// apart from an arbitrary, unrelated SQLite file during restore
@@ -111,33 +177,37 @@ pub async fn run_scheduled_backup(
         });
     }
 
-    let filename = format!("custoreal-backup-{}.db", Utc::now().format("%Y%m%dT%H%M%S%.3fZ"));
+    let filename = format!("{BACKUP_FILE_PREFIX}{}.db", Utc::now().format(BACKUP_TIMESTAMP_FORMAT));
     let destination = backup_dir.join(filename);
 
     create_backup(pool, &destination).await?;
-    prune_old_backups(backup_dir, keep_last)?;
+    prune_old_files(backup_dir, BACKUP_FILE_PREFIX, keep_last)?;
 
     Ok(destination)
 }
 
-fn prune_old_backups(backup_dir: &Path, keep_last: usize) -> DomainResult<()> {
-    let mut backups: Vec<PathBuf> = std::fs::read_dir(backup_dir)
-        .map_err(|e| io_err(backup_dir, e))?
+/// Deletes the oldest `prefix`-named `.db` files in `dir` beyond
+/// `keep_last` — shared by backup pruning ([`run_scheduled_backup`]) and
+/// pre-restore safety-copy pruning ([`restore_backup_as`]), which only
+/// differ in which prefix and retention count they use.
+fn prune_old_files(dir: &Path, prefix: &str, keep_last: usize) -> DomainResult<()> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| io_err(dir, e))?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("custoreal-backup-") && name.ends_with(".db"))
+                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".db"))
         })
         .collect();
 
     // The timestamp is embedded in the filename in a zero-padded, sortable
     // format, so a plain lexicographic sort is also chronological order.
-    backups.sort();
+    files.sort();
 
-    if backups.len() > keep_last {
-        for old in &backups[..backups.len() - keep_last] {
+    if files.len() > keep_last {
+        for old in &files[..files.len() - keep_last] {
             std::fs::remove_file(old).map_err(|e| io_err(old, e))?;
         }
     }
@@ -279,8 +349,10 @@ pub fn restore_file(
     }
 
     std::fs::create_dir_all(safety_copy_dir).map_err(|e| io_err(safety_copy_dir, e))?;
-    let safety_copy_path =
-        safety_copy_dir.join(format!("pre-restore-{}.db", Utc::now().format("%Y%m%dT%H%M%S%.3fZ")));
+    let safety_copy_path = safety_copy_dir.join(format!(
+        "{SAFETY_COPY_FILE_PREFIX}{}.db",
+        Utc::now().format(BACKUP_TIMESTAMP_FORMAT)
+    ));
 
     if current_db_path.is_file() {
         std::fs::copy(current_db_path, &safety_copy_path).map_err(|e| io_err(current_db_path, e))?;
@@ -302,6 +374,103 @@ pub fn restore_file(
     }
 
     atomic_copy(backup_path, current_db_path)?;
+
+    Ok(safety_copy_path)
+}
+
+/// Creates a backup in `backup_dir` on the actor's behalf, pruning down to
+/// [`DEFAULT_KEEP_LAST`] — requires [`Action::ManageBackups`].
+pub async fn create_backup_as(
+    pool: &SqlitePool,
+    actor: &AuthenticatedUser,
+    backup_dir: &Path,
+) -> DomainResult<BackupInfo> {
+    actor.role().require(Action::ManageBackups)?;
+    let path = run_scheduled_backup(pool, backup_dir, DEFAULT_KEEP_LAST).await?;
+    let info = backup_info(&path)?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_log (id, user_id, action, entity_type, entity_id, new_value_json)
+        VALUES (?, ?, 'backup_created', 'backup', ?, ?)
+        "#,
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(actor.id())
+    .bind(&info.file_name)
+    .bind(serde_json::json!({ "size_bytes": info.size_bytes }).to_string())
+    .execute(pool)
+    .await?;
+
+    Ok(info)
+}
+
+/// Lists existing backups in `backup_dir`, newest first — requires
+/// [`Action::ManageBackups`]. A `backup_dir` that doesn't exist yet (no
+/// backup has ever been taken) is not an error, just an empty list.
+pub fn list_backups(actor: &AuthenticatedUser, backup_dir: &Path) -> DomainResult<Vec<BackupInfo>> {
+    actor.role().require(Action::ManageBackups)?;
+    list_files_with_prefix(backup_dir, BACKUP_FILE_PREFIX)
+}
+
+/// Lists the pre-restore safety copies in `safety_copy_dir`, newest first
+/// — same permission as [`list_backups`], since seeing them is no more
+/// sensitive than seeing regular backups. Letting someone *restore* one is
+/// a separate, Dono-only decision the caller makes by feeding one of these
+/// file names back into [`restore_backup_as`].
+pub fn list_safety_copies(
+    actor: &AuthenticatedUser,
+    safety_copy_dir: &Path,
+) -> DomainResult<Vec<BackupInfo>> {
+    actor.role().require(Action::ManageBackups)?;
+    list_files_with_prefix(safety_copy_dir, SAFETY_COPY_FILE_PREFIX)
+}
+
+fn list_files_with_prefix(dir: &Path, prefix: &str) -> DomainResult<Vec<BackupInfo>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut files: Vec<BackupInfo> = std::fs::read_dir(dir)
+        .map_err(|e| io_err(dir, e))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".db"))
+        })
+        .filter_map(|path| backup_info(&path).ok())
+        .collect();
+
+    files.sort_by_key(|b| std::cmp::Reverse(b.created_at));
+    Ok(files)
+}
+
+/// Validates and restores `backup_path` onto `current_db_path` on the
+/// actor's behalf — requires [`Action::RestoreBackup`]. Same precondition
+/// as [`restore_file`]: the caller must already have closed the connection
+/// pool for `current_db_path`.
+///
+/// Calls the blocking [`restore_file`] directly rather than through
+/// `spawn_blocking` — this crate deliberately has no runtime dependency of
+/// its own (see this crate's `Cargo.toml`), and restore is a rare,
+/// user-initiated action that a caller is expected to follow with a full
+/// app restart anyway, not a hot path worth the extra plumbing for.
+pub async fn restore_backup_as(
+    actor: &AuthenticatedUser,
+    current_db_path: &Path,
+    backup_path: &Path,
+    safety_copy_dir: &Path,
+) -> DomainResult<PathBuf> {
+    actor.role().require(Action::RestoreBackup)?;
+    validate_backup(backup_path).await?;
+    let safety_copy_path = restore_file(current_db_path, backup_path, safety_copy_dir)?;
+
+    // Best-effort: a restore that worked must not be reported as failed
+    // just because disk cleanup afterwards hit a snag — there will always
+    // be another restore (or the next app restart's own prune) to catch up.
+    let _ = prune_old_files(safety_copy_dir, SAFETY_COPY_FILE_PREFIX, SAFETY_COPY_KEEP_LAST);
 
     Ok(safety_copy_path)
 }

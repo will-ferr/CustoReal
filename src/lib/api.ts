@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AdjustInventoryInput,
   AppError,
+  BackupInfo,
   FixedCost,
   Item,
   ItemLot,
@@ -94,4 +95,10 @@ export const api = {
   cancelSale: (orderId: string, reason: string) =>
     call<void>("cancel_sale", { orderId, reason }),
   listRecentSales: () => call<SaleOrderSummary[]>("list_recent_sales"),
+  createBackup: () => call<BackupInfo>("create_backup"),
+  listBackups: () => call<BackupInfo[]>("list_backups"),
+  listRestoreSafetyCopies: () => call<BackupInfo[]>("list_restore_safety_copies"),
+  restoreBackup: (fileName: string, fromSafetyCopy: boolean) =>
+    call<void>("restore_backup", { fileName, fromSafetyCopy }),
+  takeRestoreNotice: () => call<string | null>("take_restore_notice"),
 };

@@ -3,6 +3,7 @@
 mod commands;
 mod dto;
 mod error;
+mod restore_marker;
 mod state;
 
 use std::collections::HashMap;
@@ -62,6 +63,54 @@ fn fail_startup(app_data_dir: &Path, log_message: &str, dialog_message: &str) ->
     std::process::exit(1);
 }
 
+/// Consumes a pending `restore_marker`, if any, writing the audit log row
+/// for it into `pool` (the freshly-opened connection to whatever is on
+/// disk right now) and returning the message to surface to the frontend on
+/// a failed restore. `user_id` is deliberately left `NULL` — see
+/// `restore_marker`'s own doc comment on why the actor who ran the restore
+/// cannot be trusted to still exist in this (possibly just-replaced)
+/// `users` table.
+async fn record_restore_marker(app_data_dir: &Path, pool: &sqlx::SqlitePool) -> Option<String> {
+    use restore_marker::RestoreOutcome;
+
+    let marker = restore_marker::take(app_data_dir)?;
+
+    let action = match marker.outcome {
+        RestoreOutcome::Ok => "database_restored",
+        RestoreOutcome::Error => "database_restore_failed",
+    };
+    let detail = serde_json::json!({
+        "actor_id": marker.actor_id,
+        "actor_username": marker.actor_username,
+        "attempted_at": marker.attempted_at,
+        "message": marker.message,
+    });
+
+    let result = sqlx::query(
+        r#"
+        INSERT INTO audit_log (id, user_id, action, entity_type, entity_id, new_value_json)
+        VALUES (?, NULL, ?, 'backup', ?, ?)
+        "#,
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(action)
+    .bind(&marker.backup_file_name)
+    .bind(detail.to_string())
+    .execute(pool)
+    .await;
+
+    if let Err(err) = result {
+        log::error!("failed to record the restore audit log entry: {err}");
+    }
+
+    match marker.outcome {
+        RestoreOutcome::Ok => None,
+        RestoreOutcome::Error => {
+            Some(marker.message.unwrap_or_else(|| "motivo desconhecido".to_string()))
+        }
+    }
+}
+
 fn main() {
     // The database is opened here, before `tauri::Builder::default()` is
     // even constructed, rather than inside `.setup(...)`. An earlier
@@ -105,6 +154,14 @@ fn main() {
         ),
     };
 
+    // If the *previous* process just restarted after a restore attempt
+    // (see commands::backup::restore_backup), this is the first and only
+    // point where that attempt's outcome can still be recorded: the pool
+    // above is whatever is on disk *now* — the restored backup on success,
+    // the untouched original on failure — not whatever was live when the
+    // restore command ran.
+    let restore_notice = tauri::async_runtime::block_on(record_restore_marker(&app_data_dir, &pool));
+
     tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -123,6 +180,7 @@ fn main() {
                 session: Mutex::new(None),
                 login_gate: Mutex::new(()),
                 login_failures: Mutex::new(HashMap::new()),
+                restore_notice: Mutex::new(restore_notice),
             });
 
             Ok(())
@@ -156,6 +214,11 @@ fn main() {
             commands::sale::finalize_sale,
             commands::sale::cancel_sale,
             commands::sale::list_recent_sales,
+            commands::backup::create_backup,
+            commands::backup::list_backups,
+            commands::backup::list_restore_safety_copies,
+            commands::backup::restore_backup,
+            commands::backup::take_restore_notice,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the CustoReal application");

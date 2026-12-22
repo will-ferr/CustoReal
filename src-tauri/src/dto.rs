@@ -1,4 +1,5 @@
 use custoreal_domain::auth::{Action, AuthenticatedUser};
+use custoreal_domain::backup::BackupInfo;
 use custoreal_domain::models::fixed_cost::FixedCost;
 use custoreal_domain::models::item::Item;
 use custoreal_domain::models::payment_method::PaymentMethod;
@@ -363,6 +364,25 @@ impl From<&SaleOrderSummary> for SaleOrderSummaryDto {
             payment_method_name: order.payment_method_name.clone(),
             opened_by_username: order.opened_by_username.clone(),
             opened_at: order.opened_at.clone(),
+        }
+    }
+}
+
+/// One backup file, as offered for restore in the settings screen.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfoDto {
+    pub file_name: String,
+    pub created_at: String,
+    pub size_bytes: u64,
+}
+
+impl From<&BackupInfo> for BackupInfoDto {
+    fn from(info: &BackupInfo) -> Self {
+        BackupInfoDto {
+            file_name: info.file_name.clone(),
+            created_at: info.created_at.to_rfc3339(),
+            size_bytes: info.size_bytes,
         }
     }
 }

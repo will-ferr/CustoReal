@@ -7,7 +7,7 @@ edition.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2" }
+tauri = { version = "2", features = [] }
 tauri-plugin-log = "2"
 log = "0.4"
 dirs = "7"
@@ -19,6 +19,7 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 rust_decimal = { workspace = true }
 chrono = { workspace = true }
+uuid = { workspace = true }
 
 [[bin]]
 name = "custoreal-app"
