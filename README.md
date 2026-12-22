@@ -85,6 +85,7 @@ hot-reload nos dois lados.
 cargo test --workspace     # suíte de testes do domínio
 cargo clippy --workspace --all-targets
 npx tsc --noEmit           # checagem de tipos do frontend
+npm test                   # testes do frontend (Vitest) — src/**/*.test.ts
 ```
 
 ## Build de produção
