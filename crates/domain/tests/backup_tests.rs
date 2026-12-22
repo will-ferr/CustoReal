@@ -399,13 +399,19 @@ async fn restoring_from_a_source_with_its_own_wal_sidecar_carries_it_along() {
     // not-yet-checkpointed WAL content sitting next to it — restoring from
     // one of those (not just from a regular, always-self-contained
     // `VACUUM INTO` backup) is exactly the scenario this must not drop data
-    // in.
+    // in. Its `-shm` is also set, as a stand-in for a stale one that must
+    // NOT be copied along (see the assertion below).
     std::fs::write(dir.join("source.db-wal"), b"pretend-uncheckpointed-wal-bytes").unwrap();
+    std::fs::write(dir.join("source.db-shm"), b"pretend-shm-bytes").unwrap();
 
     backup::restore_file(&current_path, &source_path, &safety_dir).unwrap();
 
     let carried = std::fs::read(dir.join("current.db-wal")).unwrap();
     assert_eq!(carried, b"pretend-uncheckpointed-wal-bytes");
+    assert!(
+        !dir.join("current.db-shm").exists(),
+        "a source's own -shm must never be copied in — SQLite rebuilds it from the -wal itself"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

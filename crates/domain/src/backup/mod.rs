@@ -389,14 +389,17 @@ pub fn restore_file(
     // A regular backup (written via `VACUUM INTO`) is always a single,
     // self-sufficient file — but `backup_path` can also be a pre-restore
     // safety copy, which was built by plain file copy above and so *can*
-    // carry its own `-wal`/`-shm` sidecars with not-yet-checkpointed pages.
-    // Leaving those behind would silently drop that data from the restore.
-    for suffix in ["-wal", "-shm"] {
-        let backup_sidecar = with_appended_suffix(backup_path, suffix);
-        if backup_sidecar.is_file() {
-            let restored_sidecar = with_appended_suffix(current_db_path, suffix);
-            std::fs::copy(&backup_sidecar, &restored_sidecar).map_err(|e| io_err(&backup_sidecar, e))?;
-        }
+    // carry its own `-wal` with not-yet-checkpointed pages. Leaving that
+    // behind would silently drop that data from the restore. Only `-wal`
+    // travels, never `-shm`: that file is just SQLite's own in-memory
+    // index onto *its* WAL, which SQLite rebuilds on first connection —
+    // copying one in from a different file is exactly what SQLite's own
+    // docs warn against, since it can describe a WAL that no longer
+    // matches if anything about it changes in between.
+    let backup_wal = with_appended_suffix(backup_path, "-wal");
+    if backup_wal.is_file() {
+        let restored_wal = with_appended_suffix(current_db_path, "-wal");
+        std::fs::copy(&backup_wal, &restored_wal).map_err(|e| io_err(&backup_wal, e))?;
     }
 
     Ok(safety_copy_path)
