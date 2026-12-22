@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = ["crates/domain", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+rust_decimal = { version = "1", features = ["serde"] }
+rust_decimal_macros = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+argon2 = { version = "0.5", features = ["std"] }
+custoreal-domain = { path = "crates/domain" }
+
+# Only affects the bundled/distributed binary (`cargo build --release` /
+# the NSIS and MSI installers) — `cargo check`/`cargo test`/`tauri dev` all
+# use the much faster unoptimized default profile instead. Debug symbols
+# are stripped and the codegen is tuned for a smaller installer (this app
+# runs offline on a single till, not somewhere a little startup latency
+# from `codegen-units = 1` would ever be noticed). Deliberately leaves
+# `panic` on its unwinding default rather than switching to `"abort"`: a
+# tokio task that panics mid-command still gets caught and turned into
+# that one command failing, instead of the whole process — and the whole
+# app, mid-sale — going down with it. `strip = "debuginfo"` rather than
+# `true`: this app runs offline on a single till, where tauri-plugin-log's
+# own log file is practically the only diagnostic a panic/backtrace ever
+# reaches — stripping the symbol table too (what `true` does) would turn
+# every one of those into bare addresses instead of function names, for
+# barely any extra size saved.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "debuginfo"
