@@ -391,16 +391,18 @@ async fn restoring_from_a_source_with_its_own_wal_sidecar_carries_it_along() {
     bootstrap(&current_pool).await;
     current_pool.close().await;
 
-    let source_pool = db::connect(source_path.to_str().unwrap()).await.unwrap();
-    bootstrap(&source_pool).await;
-    source_pool.close().await;
-
-    // Stands in for a pre-restore safety copy that still has its own
-    // not-yet-checkpointed WAL content sitting next to it — restoring from
-    // one of those (not just from a regular, always-self-contained
-    // `VACUUM INTO` backup) is exactly the scenario this must not drop data
-    // in. Its `-shm` is also set, as a stand-in for a stale one that must
-    // NOT be copied along (see the assertion below).
+    // `source_path` is deliberately never opened through sqlx/SQLite at
+    // all here — `restore_file` only ever does raw file copies, with no
+    // regard for whether `backup_path` is a real database (that's
+    // `validate_backup`'s job, exercised elsewhere, and deliberately not
+    // called by `restore_file` itself — see its own doc comment). A real
+    // SQLite connection's own close-time WAL checkpoint can run on a
+    // delay *after* `pool.close().await` returns rather than strictly
+    // within it, which raced with this test's own plain file writes to
+    // the exact same `-wal`/`-shm` paths and made it flaky — using plain,
+    // never-SQLite-touched files for `source_path` and its sidecars here
+    // sidesteps that entirely rather than depending on timing.
+    std::fs::write(&source_path, b"pretend-backup-main-file-bytes").unwrap();
     std::fs::write(dir.join("source.db-wal"), b"pretend-uncheckpointed-wal-bytes").unwrap();
     std::fs::write(dir.join("source.db-shm"), b"pretend-shm-bytes").unwrap();
 

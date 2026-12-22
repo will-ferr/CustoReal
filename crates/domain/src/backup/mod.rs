@@ -370,17 +370,36 @@ pub fn restore_file(
 
         for suffix in ["-wal", "-shm"] {
             let sidecar = with_appended_suffix(current_db_path, suffix);
-            if sidecar.is_file() {
-                let safety_sidecar = with_appended_suffix(&safety_copy_path, suffix);
-                std::fs::copy(&sidecar, &safety_sidecar).map_err(|e| io_err(&sidecar, e))?;
+            let safety_sidecar = with_appended_suffix(&safety_copy_path, suffix);
+            // Checking `is_file()` first and then copying is a classic
+            // TOCTOU gap, and not just a theoretical one here: the caller
+            // just closed its connection pool (this function's own
+            // precondition), and SQLite's real close-time WAL checkpoint
+            // for `current_db_path` can still be finishing on a
+            // background worker thread for a brief window after the
+            // async `pool.close().await` call that was supposed to
+            // precede this has already returned — observed directly
+            // while testing this function (see
+            // `restoring_from_a_source_with_its_own_wal_sidecar_carries_it_along`'s
+            // own comment). Attempting the copy and only treating
+            // "it's not there" as success — not as an error — closes
+            // that gap instead of narrowing it.
+            match std::fs::copy(&sidecar, &safety_sidecar) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err(&sidecar, e)),
             }
         }
     }
 
     for suffix in ["-wal", "-shm"] {
         let stale = with_appended_suffix(current_db_path, suffix);
-        if stale.is_file() {
-            std::fs::remove_file(&stale).map_err(|e| io_err(&stale, e))?;
+        // Same TOCTOU concern as above, same fix: attempt the removal
+        // unconditionally and treat "already gone" as success.
+        match std::fs::remove_file(&stale) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err(&stale, e)),
         }
     }
 
