@@ -381,6 +381,36 @@ async fn restoring_repeatedly_prunes_safety_copies_down_to_the_retention_count()
 }
 
 #[tokio::test]
+async fn restoring_from_a_source_with_its_own_wal_sidecar_carries_it_along() {
+    let dir = temp_dir("restore-carries-source-wal");
+    let current_path = dir.join("current.db");
+    let source_path = dir.join("source.db");
+    let safety_dir = dir.join("pre-restore");
+
+    let current_pool = db::connect(current_path.to_str().unwrap()).await.unwrap();
+    bootstrap(&current_pool).await;
+    current_pool.close().await;
+
+    let source_pool = db::connect(source_path.to_str().unwrap()).await.unwrap();
+    bootstrap(&source_pool).await;
+    source_pool.close().await;
+
+    // Stands in for a pre-restore safety copy that still has its own
+    // not-yet-checkpointed WAL content sitting next to it — restoring from
+    // one of those (not just from a regular, always-self-contained
+    // `VACUUM INTO` backup) is exactly the scenario this must not drop data
+    // in.
+    std::fs::write(dir.join("source.db-wal"), b"pretend-uncheckpointed-wal-bytes").unwrap();
+
+    backup::restore_file(&current_path, &source_path, &safety_dir).unwrap();
+
+    let carried = std::fs::read(dir.join("current.db-wal")).unwrap();
+    assert_eq!(carried, b"pretend-uncheckpointed-wal-bytes");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn validate_rejects_a_backup_from_a_newer_schema_version_than_this_binary_knows() {
     let dir = temp_dir("validate-future-version");
     let db_path = dir.join("custoreal.db");

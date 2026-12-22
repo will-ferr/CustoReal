@@ -209,6 +209,17 @@ fn prune_old_files(dir: &Path, prefix: &str, keep_last: usize) -> DomainResult<(
     if files.len() > keep_last {
         for old in &files[..files.len() - keep_last] {
             std::fs::remove_file(old).map_err(|e| io_err(old, e))?;
+
+            // A pruned file's own `-wal`/`-shm` sidecars (copied alongside
+            // it by `restore_file`, for a pre-restore safety copy) would
+            // otherwise survive as orphans with nothing left to reference
+            // them.
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = with_appended_suffix(old, suffix);
+                if sidecar.is_file() {
+                    std::fs::remove_file(&sidecar).map_err(|e| io_err(&sidecar, e))?;
+                }
+            }
         }
     }
 
@@ -374,6 +385,19 @@ pub fn restore_file(
     }
 
     atomic_copy(backup_path, current_db_path)?;
+
+    // A regular backup (written via `VACUUM INTO`) is always a single,
+    // self-sufficient file — but `backup_path` can also be a pre-restore
+    // safety copy, which was built by plain file copy above and so *can*
+    // carry its own `-wal`/`-shm` sidecars with not-yet-checkpointed pages.
+    // Leaving those behind would silently drop that data from the restore.
+    for suffix in ["-wal", "-shm"] {
+        let backup_sidecar = with_appended_suffix(backup_path, suffix);
+        if backup_sidecar.is_file() {
+            let restored_sidecar = with_appended_suffix(current_db_path, suffix);
+            std::fs::copy(&backup_sidecar, &restored_sidecar).map_err(|e| io_err(&backup_sidecar, e))?;
+        }
+    }
 
     Ok(safety_copy_path)
 }

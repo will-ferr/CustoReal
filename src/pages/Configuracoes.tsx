@@ -10,6 +10,7 @@ function messageFor(err: unknown): string {
 
 interface RestoreTarget {
   fileName: string;
+  createdAt: string;
   fromSafetyCopy: boolean;
 }
 
@@ -49,7 +50,9 @@ function BackupTable({
               {canRestoreBackup && (
                 <button
                   className="link"
-                  onClick={() => onPickRestore({ fileName: b.fileName, fromSafetyCopy })}
+                  onClick={() =>
+                    onPickRestore({ fileName: b.fileName, createdAt: b.createdAt, fromSafetyCopy })
+                  }
                 >
                   Restaurar
                 </button>
@@ -126,11 +129,21 @@ export function Configuracoes({ canManageBackups, canRestoreBackup }: Configurac
       // side, so the IPC channel dies along with it — this promise may
       // reject or simply never settle. Either way there is no further
       // frontend state worth updating: the window is about to reload.
-    } catch {
-      setRestoreError(
-        "O aplicativo deveria reiniciar agora. Se esta tela continuar aberta depois de alguns " +
-          "segundos, feche e abra o CustoReal manualmente.",
-      );
+    } catch (err) {
+      // `restore_backup` can still reject with an ordinary, pool-still-open
+      // error — permission denied, a bad file name, or `validate_backup`
+      // rejecting a corrupt/incompatible backup — none of which restart the
+      // app. Only a code of "Internal" here actually means the restart cut
+      // the IPC channel out from under this call; anything else is a real
+      // answer the user needs to see, with the dialog left open to retry.
+      if (err instanceof CommandError && err.appError.code !== "Internal") {
+        setRestoreError(messageFor(err));
+      } else {
+        setRestoreError(
+          "O aplicativo deveria reiniciar agora. Se esta tela continuar aberta depois de alguns " +
+            "segundos, feche e abra o CustoReal manualmente.",
+        );
+      }
     } finally {
       setRestoring(false);
     }
@@ -182,10 +195,11 @@ export function Configuracoes({ canManageBackups, canRestoreBackup }: Configurac
           <h3>Confirmar restauração</h3>
           {restoreError && <div className="error-message">{restoreError}</div>}
           <p>
-            Isso vai substituir <strong>todos os dados atuais</strong> pelo conteúdo de{" "}
-            <strong>{restoreTarget.fileName}</strong>. Uma cópia de segurança do que está agora é
-            feita automaticamente antes da troca, mas qualquer coisa registrada depois do backup
-            escolhido será perdida. O aplicativo vai reiniciar em seguida.
+            Isso vai substituir <strong>todos os dados atuais</strong> pelo backup de{" "}
+            <strong>{formatDateTime(restoreTarget.createdAt)}</strong> ({restoreTarget.fileName}).
+            Uma cópia de segurança do que está agora é feita automaticamente antes da troca, mas
+            qualquer coisa registrada depois desse backup será perdida. O aplicativo vai reiniciar
+            em seguida.
           </p>
           <div className="form-actions">
             <button
