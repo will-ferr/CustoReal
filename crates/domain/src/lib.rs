@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod backup;
+pub mod change_log;
 pub mod db;
 pub mod error;
 pub mod models;
